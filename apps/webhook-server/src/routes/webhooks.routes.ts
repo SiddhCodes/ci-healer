@@ -1,0 +1,199 @@
+import {
+  CI_DIAGNOSIS_QUEUE_NAME,
+  CiDiagnosisJobSchema,
+  WebhookInstallationReposSchema,
+  WebhookInstallationSchema,
+  WebhookWorkflowRunSchema,
+} from "@ci-healer/shared";
+import { verify } from "@octokit/webhooks-methods";
+import express, { type Request, type RequestHandler, type Response, Router } from "express";
+import { getSingleHeader, parseWithSchema } from "../middleware/validateRequest.js";
+import type { WebhookAppDependencies } from "../types.js";
+
+export function createWebhooksRouter(
+  deps: Pick<
+    WebhookAppDependencies,
+    "webhookSecret" | "queue" | "acquireShaDedup" | "installationStore"
+  >,
+  webhookRateLimiter: RequestHandler,
+): Router {
+  const router = Router();
+
+  router.post(
+    "/github",
+    webhookRateLimiter,
+    express.raw({ type: "application/json" }),
+    async (req: Request, res: Response) => {
+      const signature = getSingleHeader(req, "x-hub-signature-256");
+      if (!signature) {
+        res.status(401).json({ error: "Missing X-Hub-Signature-256 header" });
+        return;
+      }
+
+      if (!Buffer.isBuffer(req.body)) {
+        res.status(400).json({ error: "Expected raw JSON request body" });
+        return;
+      }
+
+      const rawBody = req.body.toString("utf8");
+      const isValid = await verify(deps.webhookSecret, rawBody, signature);
+      if (!isValid) {
+        res.status(401).json({ error: "Invalid webhook signature" });
+        return;
+      }
+
+      const eventName = getSingleHeader(req, "x-github-event");
+
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(rawBody);
+      } catch {
+        res.status(400).json({ error: "Invalid JSON payload" });
+        return;
+      }
+
+      if (eventName === "installation") {
+        const parsedInstallation = parseWithSchema(
+          WebhookInstallationSchema,
+          parsedJson,
+          res,
+          "Invalid installation payload",
+        );
+        if (!parsedInstallation) return;
+
+        if (deps.installationStore) {
+          await deps.installationStore.handleInstallationEvent(
+            parsedInstallation,
+          );
+        }
+
+        res.status(200).json({
+          status: "synced",
+          event: "installation",
+          action: parsedInstallation.action,
+          installationId: parsedInstallation.installation.id,
+        });
+        return;
+      }
+
+      if (eventName === "installation_repositories") {
+        const parsedRepos = parseWithSchema(
+          WebhookInstallationReposSchema,
+          parsedJson,
+          res,
+          "Invalid installation_repositories payload",
+        );
+        if (!parsedRepos) return;
+
+        if (deps.installationStore) {
+          await deps.installationStore.handleInstallationReposEvent(
+            parsedRepos,
+          );
+        }
+
+        res.status(200).json({
+          status: "synced",
+          event: "installation_repositories",
+          action: parsedRepos.action,
+          installationId: parsedRepos.installation.id,
+        });
+        return;
+      }
+
+      if (eventName !== "workflow_run") {
+        res.status(200).json({
+          status: "ignored",
+          reason: `Unsupported event: ${eventName ?? "unknown"}`,
+        });
+        return;
+      }
+
+      const payload = parseWithSchema(
+        WebhookWorkflowRunSchema,
+        parsedJson,
+        res,
+        "Invalid workflow_run payload",
+      );
+      if (!payload) return;
+
+      // Bot-branch self-loop guard (< 1ms drop).
+      const isBotBranch =
+        payload.workflow_run.head_branch?.startsWith("ci-healer/fix-") ?? false;
+      if (isBotBranch) {
+        res.status(200).json({ ignored: "bot_branch_verification" });
+        return;
+      }
+
+      const isBotSender =
+        payload.sender?.type === "Bot" &&
+        (payload.sender.login?.includes("ci-healer") ?? false);
+      if (isBotSender) {
+        res.status(200).json({ ignored: "bot_branch" });
+        return;
+      }
+
+      if (
+        payload.action !== "completed" ||
+        payload.workflow_run.conclusion !== "failure"
+      ) {
+        res.status(200).json({
+          status: "ignored",
+          reason: `Ignored action=${payload.action} conclusion=${payload.workflow_run.conclusion ?? "null"}`,
+        });
+        return;
+      }
+
+      if (!payload.installation?.id) {
+        res.status(400).json({ error: "Missing installation ID in payload" });
+        return;
+      }
+
+      const jobData = CiDiagnosisJobSchema.parse({
+        installationId: payload.installation.id,
+        repoOwner: payload.repository.owner.login,
+        repoName: payload.repository.name,
+        repoFullName: payload.repository.full_name,
+        workflowRunId: payload.workflow_run.id,
+        workflowName: payload.workflow_run.name ?? "CI",
+        runAttempt: payload.workflow_run.run_attempt,
+        headSha: payload.workflow_run.head_sha,
+        headBranch: payload.workflow_run.head_branch ?? "",
+        prNumber: payload.workflow_run.pull_requests[0]?.number ?? null,
+        htmlUrl: payload.workflow_run.html_url,
+      });
+
+      // Redis SHA deduplication (10-minute TTL) to collapse parallel matrix failures.
+      if (deps.acquireShaDedup) {
+        const acquired = await deps.acquireShaDedup(
+          jobData.repoFullName,
+          jobData.headSha,
+        );
+        if (!acquired) {
+          res.status(200).json({
+            status: "ignored",
+            ignored: "duplicate_sha",
+          });
+          return;
+        }
+      }
+
+      const jobId = `${payload.repository.id}-${jobData.workflowRunId}-${jobData.runAttempt}`;
+
+      await deps.queue.add(CI_DIAGNOSIS_QUEUE_NAME, jobData, {
+        jobId,
+        attempts: 3,
+        backoff: {
+          type: "exponential",
+          delay: 2000,
+        },
+      });
+
+      res.status(202).json({
+        status: "queued",
+        jobId,
+      });
+    },
+  );
+
+  return router;
+}
