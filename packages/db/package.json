@@ -5,7 +5,9 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -21,6 +23,7 @@
   },
   "dependencies": {
     "@ci-healer/shared": "workspace:*",
+    "@types/node": "^22.10.0",
     "ioredis": "^5.4.2",
     "mongoose": "^8.9.3"
   },

@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "dev": "tsx watch --env-file=.env src/index.ts",
@@ -17,6 +19,7 @@
     "@ci-healer/core": "workspace:*",
     "@ci-healer/db": "workspace:*",
     "@ci-healer/shared": "workspace:*",
+    "@types/node": "^22.10.0",
     "bullmq": "^5.34.0",
     "yaml": "^2.7.0"
   },

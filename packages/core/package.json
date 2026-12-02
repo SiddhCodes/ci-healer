@@ -5,7 +5,9 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -24,10 +26,11 @@
     "@google/genai": "^1.0.0",
     "@octokit/auth-app": "^7.1.2",
     "@octokit/rest": "^21.1.1",
+    "@types/node": "^22.10.0",
     "adm-zip": "^0.5.16"
   },
   "devDependencies": {
-    "@types/adm-zip": "^0.5.5",
+    "@types/adm-zip": "^0.5.8",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
   }

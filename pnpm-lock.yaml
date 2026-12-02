@@ -102,6 +102,9 @@ importers:
       '@octokit/webhooks-methods':
         specifier: ^5.1.0
         version: 5.1.1
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.7
       bullmq:
         specifier: ^5.34.0
         version: 5.81.6
@@ -157,6 +160,9 @@ importers:
       '@ci-healer/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.7
       bullmq:
         specifier: ^5.34.0
         version: 5.81.6
@@ -188,12 +194,15 @@ importers:
       '@octokit/rest':
         specifier: ^21.1.1
         version: 21.1.1
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.7
       adm-zip:
         specifier: ^0.5.16
         version: 0.5.18
     devDependencies:
       '@types/adm-zip':
-        specifier: ^0.5.5
+        specifier: ^0.5.8
         version: 0.5.8
       typescript:
         specifier: ^5.7.2
@@ -207,6 +216,9 @@ importers:
       '@ci-healer/shared':
         specifier: workspace:*
         version: link:../shared
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.7
       ioredis:
         specifier: ^5.4.2
         version: 5.11.1
