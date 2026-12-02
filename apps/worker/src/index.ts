@@ -1,3 +1,4 @@
+import http from "node:http";
 import type { InstallationTokenCache } from "@ci-healer/core";
 import {
   connectMongo,
@@ -66,8 +67,19 @@ async function main(): Promise<void> {
     });
   });
 
+  const port = Number(process.env.PORT) || 4001;
+  const healthServer = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ status: "ok", service: "ci-healer-worker" }));
+  });
+
+  healthServer.listen(port, () => {
+    logEvent("info", "worker.health_listening", { port });
+  });
+
   const shutdown = async (signal: string): Promise<void> => {
     logEvent("info", "worker.shutting_down", { signal });
+    healthServer.close();
     await worker.close();
     await redisClient.quit();
     await disconnectMongo();
