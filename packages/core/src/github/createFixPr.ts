@@ -3,6 +3,7 @@ import type { Octokit } from "@octokit/rest";
 import type { SanitizedJobLog } from "../parser/logSanitizer.js";
 import {
   buildDiagnosisCommentMarker,
+  findDiagnosisCommentId,
   formatDiagnosisComment,
 } from "./postComment.js";
 
@@ -112,6 +113,41 @@ function buildFixPrBody(params: {
   return lines.join("\n");
 }
 
+async function findOpenPullByBranch(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  branchName: string,
+): Promise<{ number: number; html_url: string } | undefined> {
+  if (typeof octokit.pulls?.list !== "function") {
+    return undefined;
+  }
+
+  if (typeof octokit.paginate?.iterator === "function") {
+    const iterator = octokit.paginate.iterator(octokit.pulls.list, {
+      owner,
+      repo,
+      state: "open",
+      per_page: 100,
+    });
+    for await (const page of iterator) {
+      const match = page.data.find((pr) => pr.head?.ref === branchName);
+      if (match) {
+        return match;
+      }
+    }
+    return undefined;
+  }
+
+  const { data: openPulls } = await octokit.pulls.list({
+    owner,
+    repo,
+    state: "open",
+    per_page: 100,
+  });
+  return openPulls.find((pr) => pr.head?.ref === branchName);
+}
+
 export async function createFixPr(
   octokit: Octokit,
   params: CreateFixPrParams,
@@ -133,6 +169,51 @@ export async function createFixPr(
   }
   if (!headBranch) {
     return { created: false, reason: "Missing headBranch for PR target" };
+  }
+
+  const branchName = `ci-healer/fix-${workflowRunId}-attempt-${runAttempt}`;
+  const existingPr = await findOpenPullByBranch(octokit, owner, repo, branchName);
+  if (existingPr) {
+    if (params.prNumber !== null) {
+      const targetCommentId =
+        params.existingCommentId ??
+        (await findDiagnosisCommentId(
+          octokit,
+          owner,
+          repo,
+          params.prNumber,
+          buildDiagnosisCommentMarker(workflowRunId),
+        ));
+
+      if (targetCommentId !== undefined) {
+        const updatedBody = formatDiagnosisComment({
+          workflowRunId,
+          workflowName: params.workflowName,
+          htmlUrl: params.htmlUrl,
+          headSha,
+          diagnosis,
+          sanitizedJobs: params.sanitizedJobs,
+          draftFixPr: {
+            number: existingPr.number,
+            url: existingPr.html_url,
+            branch: branchName,
+          },
+        });
+        await octokit.issues.updateComment({
+          owner,
+          repo,
+          comment_id: targetCommentId,
+          body: updatedBody,
+        });
+      }
+    }
+
+    return {
+      created: true,
+      branchName,
+      prNumber: existingPr.number,
+      prUrl: existingPr.html_url,
+    };
   }
 
   const warn = (message: string, meta?: Record<string, unknown>) => {
@@ -207,7 +288,6 @@ export async function createFixPr(
     });
   }
 
-  const branchName = `ci-healer/fix-${workflowRunId}-attempt-${runAttempt}`;
   const commitMessage = `fix(ci): ${diagnosis.rootCauseTitle}`;
 
   await octokit.git.createRef({
@@ -250,13 +330,13 @@ export async function createFixPr(
 
     if (targetCommentId === undefined) {
       const marker = buildDiagnosisCommentMarker(workflowRunId);
-      const { data: comments } = await octokit.issues.listComments({
+      targetCommentId = await findDiagnosisCommentId(
+        octokit,
         owner,
         repo,
-        issue_number: params.prNumber,
-        per_page: 100,
-      });
-      targetCommentId = comments.find((c) => c.body?.includes(marker))?.id;
+        params.prNumber,
+        marker,
+      );
     }
 
     if (targetCommentId !== undefined) {

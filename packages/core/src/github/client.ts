@@ -162,14 +162,24 @@ export async function fetchFailedJobLogs(
   repo: string,
   runId: number,
 ): Promise<FailedJobLog[]> {
-  const { data } = await octokit.actions.listJobsForWorkflowRun({
-    owner,
-    repo,
-    run_id: runId,
-    per_page: 100,
-  });
+  const jobs =
+    typeof octokit.paginate === "function"
+      ? await octokit.paginate(octokit.actions.listJobsForWorkflowRun, {
+          owner,
+          repo,
+          run_id: runId,
+          per_page: 100,
+        })
+      : (
+          await octokit.actions.listJobsForWorkflowRun({
+            owner,
+            repo,
+            run_id: runId,
+            per_page: 100,
+          })
+        ).data.jobs;
 
-  const failedJobs = data.jobs.filter((job) => job.conclusion === "failure");
+  const failedJobs = jobs.filter((job) => job.conclusion === "failure");
 
   const results: FailedJobLog[] = [];
   for (const job of failedJobs) {
@@ -220,14 +230,24 @@ export async function fetchCommitAndPrContext(
 
   let prFiles: ChangedFileDiff[] = [];
   if (prNumber !== null) {
-    const prResponse = await octokit.pulls.listFiles({
-      owner,
-      repo,
-      pull_number: prNumber,
-      per_page: 100,
-    });
+    const rawPrFiles =
+      typeof octokit.paginate === "function"
+        ? await octokit.paginate(octokit.pulls.listFiles, {
+            owner,
+            repo,
+            pull_number: prNumber,
+            per_page: 100,
+          })
+        : (
+            await octokit.pulls.listFiles({
+              owner,
+              repo,
+              pull_number: prNumber,
+              per_page: 100,
+            })
+          ).data;
 
-    prFiles = prResponse.data.map((file) => ({
+    prFiles = rawPrFiles.map((file) => ({
       filename: file.filename,
       status: file.status,
       additions: file.additions,

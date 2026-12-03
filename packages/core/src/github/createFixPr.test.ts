@@ -265,4 +265,63 @@ describe("createFixPr", () => {
     expect(notAutoFixable.created).toBe(false);
     expect(getContent).not.toHaveBeenCalled();
   });
+
+  it("reuses an existing open Draft PR across paginated open PRs instead of creating a duplicate", async () => {
+    const iteratorFn = vi.fn().mockImplementation(async function* () {
+      yield {
+        data: [
+          {
+            number: 10,
+            html_url: "https://github.com/acme/ci-healer/pull/10",
+            head: { ref: "feat/other" },
+          },
+        ],
+      };
+      yield {
+        data: [
+          {
+            number: 108,
+            html_url: "https://github.com/acme/ci-healer/pull/108",
+            head: { ref: "ci-healer/fix-555666-attempt-2" },
+          },
+        ],
+      };
+    });
+
+    const createPull = vi.fn();
+    const createRef = vi.fn();
+    const updateComment = vi.fn().mockResolvedValue({ data: {} });
+
+    const mockOctokit = {
+      paginate: { iterator: iteratorFn },
+      pulls: { list: vi.fn(), create: createPull },
+      git: { createRef },
+      issues: { updateComment, listComments: vi.fn() },
+    } as unknown as Octokit;
+
+    const result = await createFixPr(mockOctokit, {
+      owner: "acme",
+      repo: "ci-healer",
+      workflowRunId: 555666,
+      runAttempt: 2,
+      workflowName: "CI",
+      htmlUrl: "https://github.com/acme/ci-healer/actions/runs/555666",
+      headSha: "deadbeef1234",
+      headBranch: "feat/math",
+      prNumber: 42,
+      diagnosis: buildDiagnosis(),
+      sanitizedJobs: sampleSanitizedJobs,
+      existingCommentId: 77,
+    });
+
+    expect(result).toEqual({
+      created: true,
+      branchName: "ci-healer/fix-555666-attempt-2",
+      prNumber: 108,
+      prUrl: "https://github.com/acme/ci-healer/pull/108",
+    });
+    expect(createRef).not.toHaveBeenCalled();
+    expect(createPull).not.toHaveBeenCalled();
+    expect(updateComment).toHaveBeenCalledTimes(1);
+  });
 });

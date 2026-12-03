@@ -148,6 +148,41 @@ export function formatDiagnosisComment(
   return lines.join("\n");
 }
 
+export async function findDiagnosisCommentId(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  issueNumber: number,
+  marker: string,
+): Promise<number | undefined> {
+  if (typeof octokit.paginate?.iterator === "function") {
+    const iterator = octokit.paginate.iterator(octokit.issues.listComments, {
+      owner,
+      repo,
+      issue_number: issueNumber,
+      per_page: 100,
+    });
+    for await (const page of iterator) {
+      const match = page.data.find((comment) =>
+        comment.body?.includes(marker),
+      );
+      if (match) {
+        return match.id;
+      }
+    }
+    return undefined;
+  }
+
+  const { data: existingComments } = await octokit.issues.listComments({
+    owner,
+    repo,
+    issue_number: issueNumber,
+    per_page: 100,
+  });
+
+  return existingComments.find((comment) => comment.body?.includes(marker))?.id;
+}
+
 export async function postDiagnosisComment(
   octokit: Octokit,
   params: PostDiagnosisCommentParams,
@@ -156,22 +191,19 @@ export async function postDiagnosisComment(
   const marker = buildDiagnosisCommentMarker(params.workflowRunId);
 
   if (params.prNumber !== null) {
-    const { data: existingComments } = await octokit.issues.listComments({
-      owner: params.owner,
-      repo: params.repo,
-      issue_number: params.prNumber,
-      per_page: 100,
-    });
-
-    const existing = existingComments.find((comment) =>
-      comment.body?.includes(marker),
+    const existingId = await findDiagnosisCommentId(
+      octokit,
+      params.owner,
+      params.repo,
+      params.prNumber,
+      marker,
     );
 
-    if (existing) {
+    if (existingId !== undefined) {
       const { data: updatedComment } = await octokit.issues.updateComment({
         owner: params.owner,
         repo: params.repo,
-        comment_id: existing.id,
+        comment_id: existingId,
         body,
       });
 

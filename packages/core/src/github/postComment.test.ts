@@ -180,4 +180,67 @@ describe("postComment", () => {
       updated: false,
     });
   });
+
+  it("paginates PR comments via octokit.paginate.iterator and stops early once marker is found", async () => {
+    const marker = buildDiagnosisCommentMarker(555666);
+    let pagesRead = 0;
+
+    const iteratorFn = vi.fn().mockImplementation(async function* () {
+      pagesRead += 1;
+      yield {
+        data: Array.from({ length: 100 }, (_, i) => ({
+          id: i + 1,
+          body: `Comment ${i + 1}`,
+        })),
+      };
+      pagesRead += 1;
+      yield {
+        data: [{ id: 205, body: `Previous bot comment\n${marker}` }],
+      };
+      pagesRead += 1;
+      yield {
+        data: [{ id: 301, body: "Should never be read" }],
+      };
+    });
+
+    const updateComment = vi.fn().mockResolvedValue({
+      data: {
+        id: 205,
+        html_url: "https://github.com/acme/ci-healer/pull/42#issuecomment-205",
+      },
+    });
+    const createComment = vi.fn();
+
+    const mockOctokit = {
+      paginate: { iterator: iteratorFn },
+      issues: {
+        listComments: vi.fn(),
+        updateComment,
+        createComment,
+      },
+    } as unknown as Octokit;
+
+    const result = await postDiagnosisComment(mockOctokit, {
+      owner: "acme",
+      repo: "ci-healer",
+      prNumber: 42,
+      headSha: "abc1234def5678",
+      workflowRunId: 555666,
+      workflowName: "CI",
+      htmlUrl: "https://github.com/acme/ci-healer/actions/runs/555666",
+      diagnosis: sampleDiagnosis,
+      sanitizedJobs: sampleJobs,
+    });
+
+    expect(pagesRead).toBe(2);
+    expect(updateComment).toHaveBeenCalledWith(
+      expect.objectContaining({ comment_id: 205 }),
+    );
+    expect(createComment).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      commentId: 205,
+      commentUrl: "https://github.com/acme/ci-healer/pull/42#issuecomment-205",
+      updated: true,
+    });
+  });
 });

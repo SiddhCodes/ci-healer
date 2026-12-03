@@ -62,20 +62,53 @@ function filterByConfiguredAppId(
   );
 }
 
+function parseNextLinkHeader(linkHeader: string | null): string | null {
+  if (!linkHeader) return null;
+  for (const part of linkHeader.split(",")) {
+    const match = part.match(/<([^>]+)>\s*;\s*rel="next"/);
+    if (match?.[1]) {
+      return match[1];
+    }
+  }
+  return null;
+}
+
+async function fetchPaginatedGitHubList<T>(
+  initialUrl: string,
+  headers: Record<string, string>,
+  extractItems: (payload: unknown) => T[],
+): Promise<{ ok: boolean; items: T[] }> {
+  const items: T[] = [];
+  let nextUrl: string | null = initialUrl;
+
+  while (nextUrl) {
+    const res = await fetch(nextUrl, { headers });
+    if (!res.ok) {
+      return { ok: items.length > 0, items };
+    }
+
+    const data = await res.json();
+    items.push(...extractItems(data));
+    nextUrl = parseNextLinkHeader(res.headers.get("link"));
+  }
+
+  return { ok: true, items };
+}
+
 async function fetchInstallationRepositories(
   installationId: number,
   headers: Record<string, string>,
 ): Promise<GitHubInstallationRepository[]> {
   try {
-    const repoRes = await fetch(
+    const paged = await fetchPaginatedGitHubList<GitHubInstallationRepository>(
       `https://api.github.com/user/installations/${installationId}/repositories?per_page=100`,
-      { headers },
+      headers,
+      (payload) =>
+        ((payload as { repositories?: GitHubInstallationRepository[] })
+          ?.repositories ?? []),
     );
-    if (repoRes.ok) {
-      const repoData = (await repoRes.json()) as {
-        repositories?: GitHubInstallationRepository[];
-      };
-      return (repoData.repositories ?? []).map((repo) => ({
+    if (paged.ok) {
+      return paged.items.map((repo) => ({
         id: repo.id,
         full_name: repo.full_name,
         private: repo.private,
@@ -88,10 +121,19 @@ async function fetchInstallationRepositories(
   if (process.env.GITHUB_APP_ID && process.env.GITHUB_PRIVATE_KEY) {
     try {
       const octokit = createInstallationOctokit(installationId);
-      const { data } = await octokit.apps.listReposAccessibleToInstallation({
-        per_page: 100,
-      });
-      return data.repositories.map((repo) => ({
+      const repos =
+        typeof octokit.paginate === "function"
+          ? await octokit.paginate(
+              octokit.apps.listReposAccessibleToInstallation,
+              { per_page: 100 },
+            )
+          : (
+              await octokit.apps.listReposAccessibleToInstallation({
+                per_page: 100,
+              })
+            ).data.repositories;
+
+      return repos.map((repo) => ({
         id: repo.id,
         full_name: repo.full_name,
         private: repo.private,
@@ -118,10 +160,17 @@ export async function fetchInstallationsFromGitHubAppForUser(
     });
 
     const instOctokit = createInstallationOctokit(inst.id);
-    const { data: reposData } =
-      await instOctokit.apps.listReposAccessibleToInstallation({
-        per_page: 100,
-      });
+    const repos =
+      typeof instOctokit.paginate === "function"
+        ? await instOctokit.paginate(
+            instOctokit.apps.listReposAccessibleToInstallation,
+            { per_page: 100 },
+          )
+        : (
+            await instOctokit.apps.listReposAccessibleToInstallation({
+              per_page: 100,
+            })
+          ).data.repositories;
 
     const account = inst.account as {
       id?: number;
@@ -141,7 +190,7 @@ export async function fetchInstallationsFromGitHubAppForUser(
         repository_selection:
           inst.repository_selection === "all" ? "all" : "selected",
         suspended_at: inst.suspended_at ?? null,
-        repositories: reposData.repositories.map((repo) => ({
+        repositories: repos.map((repo) => ({
           id: repo.id,
           full_name: repo.full_name,
           private: repo.private,
@@ -161,19 +210,20 @@ export function createGitHubOAuthClient(config?: {
     accessToken: string,
   ): Promise<GitHubUserInstallation[]> => {
     const headers = buildGitHubHeaders(accessToken);
-    const instRes = await fetch(
-      "https://api.github.com/user/installations?per_page=100",
-      { headers },
-    );
+    const pagedInstallations =
+      await fetchPaginatedGitHubList<GitHubUserInstallation>(
+        "https://api.github.com/user/installations?per_page=100",
+        headers,
+        (payload) =>
+          ((payload as { installations?: GitHubUserInstallation[] })
+            ?.installations ?? []),
+      );
 
-    if (!instRes.ok) {
+    if (!pagedInstallations.ok) {
       return [];
     }
 
-    const instData = (await instRes.json()) as {
-      installations?: GitHubUserInstallation[];
-    };
-    const matching = filterByConfiguredAppId(instData.installations ?? []);
+    const matching = filterByConfiguredAppId(pagedInstallations.items);
 
     return Promise.all(
       matching.map(async (inst) => {
