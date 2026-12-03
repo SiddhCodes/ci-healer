@@ -64,6 +64,19 @@ function base64UrlDecode(input: string): Buffer {
   return Buffer.from(padded + "=".repeat(padLength), "base64");
 }
 
+export function resolveJwtSecret(
+  explicitSecret?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (explicitSecret !== undefined) {
+    return explicitSecret;
+  }
+  if (env.NODE_ENV === "production") {
+    return env.JWT_SECRET ?? "";
+  }
+  return env.JWT_SECRET ?? env.ENCRYPTION_SECRET ?? "";
+}
+
 export function signAuthToken(
   payload: {
     userId: string;
@@ -72,10 +85,15 @@ export function signAuthToken(
     installationIds?: number[];
     expiresInSeconds?: number;
   },
-  secret: string = process.env.JWT_SECRET ?? process.env.ENCRYPTION_SECRET ?? "",
+  secret?: string,
 ): string {
-  if (!secret) {
-    throw new Error("Missing JWT_SECRET or ENCRYPTION_SECRET for token signing");
+  const resolvedSecret = resolveJwtSecret(secret);
+  if (!resolvedSecret) {
+    throw new Error(
+      process.env.NODE_ENV === "production"
+        ? "Missing JWT_SECRET for token signing"
+        : "Missing JWT_SECRET or ENCRYPTION_SECRET for token signing",
+    );
   }
 
   const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
@@ -92,7 +110,7 @@ export function signAuthToken(
   const encodedBody = base64UrlEncode(JSON.stringify(body));
   const signingInput = `${header}.${encodedBody}`;
   const signature = base64UrlEncode(
-    createHmac("sha256", secret).update(signingInput).digest(),
+    createHmac("sha256", resolvedSecret).update(signingInput).digest(),
   );
 
   return `${signingInput}.${signature}`;
@@ -100,9 +118,10 @@ export function signAuthToken(
 
 export function verifyAuthToken(
   token: string,
-  secret: string = process.env.JWT_SECRET ?? process.env.ENCRYPTION_SECRET ?? "",
+  secret?: string,
 ): JwtPayload | null {
-  if (!secret) {
+  const resolvedSecret = resolveJwtSecret(secret);
+  if (!resolvedSecret) {
     return null;
   }
 
@@ -118,7 +137,7 @@ export function verifyAuthToken(
   ];
   const signingInput = `${headerB64}.${payloadB64}`;
   const expectedSig = base64UrlEncode(
-    createHmac("sha256", secret).update(signingInput).digest(),
+    createHmac("sha256", resolvedSecret).update(signingInput).digest(),
   );
 
   const actualBuf = Buffer.from(signatureB64, "utf8");

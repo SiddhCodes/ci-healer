@@ -13,6 +13,7 @@ import {
 } from "@ci-healer/shared";
 import { Queue } from "bullmq";
 import { createApp } from "./app.js";
+import { validateWebhookServerEnv } from "./env.js";
 import {
   createMongoJwtAuthResolver,
   createRedisInstallationIdsCache,
@@ -25,17 +26,9 @@ import { createMongoRunsStore } from "./services/runsStore.js";
 
 const SHA_DEDUP_TTL_SECONDS = 600;
 
-function requireEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) {
-    throw new Error(`Missing required environment variable: ${name}`);
-  }
-  return value;
-}
-
 async function main(): Promise<void> {
   const port = Number(process.env.PORT ?? 3000);
-  const webhookSecret = requireEnv("GITHUB_WEBHOOK_SECRET");
+  const { webhookSecret } = validateWebhookServerEnv();
 
   await connectMongo();
   const redisClient = createRedisClient();
