@@ -23,7 +23,11 @@ import type { Job } from "bullmq";
 import { extractDiagnosisContext } from "../services/contextService.js";
 import { logEvent } from "../services/logger.js";
 import { publishDiagnosisAndFix } from "../services/patchService.js";
-import { resolveTenantPolicyAndQuota } from "../services/quota.js";
+import {
+  checkTenantPolicyAndQuota,
+  consumeTenantQuota,
+  rollbackTenantQuota,
+} from "../services/quota.js";
 import { fetchRepoConfig, matchesBranchFilter } from "../services/repoConfig.js";
 import { createRunEventEmitter } from "../services/telemetryPublisher.js";
 import type { WorkerDependencies } from "../types.js";
@@ -38,7 +42,9 @@ export const defaultWorkerDependencies: WorkerDependencies = {
   diagnoseFailure,
   postDiagnosisComment,
   createFixPr,
-  resolveTenantPolicyAndQuota,
+  checkTenantPolicyAndQuota,
+  consumeTenantQuota,
+  rollbackTenantQuota,
   fetchRepoConfig,
 };
 
@@ -105,8 +111,14 @@ export async function processDiagnosisJob(
   });
   await emitStatus("queued", "queued");
 
+  let tenantPolicy: Awaited<ReturnType<typeof checkTenantPolicyAndQuota>> | undefined;
+  let quotaCharged = false;
+  const chargeKey =
+    job.id ??
+    `${parsedJob.repoFullName}:${parsedJob.workflowRunId}:${parsedJob.runAttempt}`;
+
   try {
-    const tenantPolicy = await deps.resolveTenantPolicyAndQuota(
+    tenantPolicy = await deps.checkTenantPolicyAndQuota(
       parsedJob.installationId,
       { redisClient: deps.quotaRedisClient },
     );
@@ -215,6 +227,30 @@ export async function processDiagnosisJob(
         : undefined,
     );
 
+    const quotaConsume = await deps.consumeTenantQuota(tenantPolicy, {
+      chargeKey,
+      redisClient: deps.quotaRedisClient,
+    });
+    if (quotaConsume.exceeded) {
+      const reason =
+        quotaConsume.reason ?? "Tenant monthly diagnosis quota exceeded";
+      await WorkflowRunRecord.findOneAndUpdate(filter, {
+        $set: { status: "failed", errorMessage: reason, completedAt: new Date() },
+      });
+
+      logEvent("warn", "ci_diagnosis.quota.exceeded", {
+        jobId: job.id,
+        installationId: parsedJob.installationId,
+        repoFullName: parsedJob.repoFullName,
+        workflowRunId: parsedJob.workflowRunId,
+        reason,
+      });
+      await emitStatus("failed", "failed");
+
+      return { workflowRunId: parsedJob.workflowRunId, status: "failed" };
+    }
+    quotaCharged = quotaConsume.charged;
+
     logEvent("info", "ci_diagnosis.ai.diagnosed", {
       jobId: job.id,
       repoFullName: parsedJob.repoFullName,
@@ -281,6 +317,13 @@ export async function processDiagnosisJob(
         : {}),
     };
   } catch (error) {
+    if (quotaCharged && tenantPolicy) {
+      await deps.rollbackTenantQuota(tenantPolicy, {
+        chargeKey,
+        redisClient: deps.quotaRedisClient,
+      });
+    }
+
     const errorMessage =
       error instanceof Error ? error.message : "Unknown worker error";
 

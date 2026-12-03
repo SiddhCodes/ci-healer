@@ -10,7 +10,12 @@ import type {
   postDiagnosisComment,
   sanitizeLogs,
 } from "@ci-healer/core";
-import type { QuotaRedisClient, resolveTenantPolicyAndQuota } from "./services/quota.js";
+import type {
+  QuotaRedisClient,
+  checkTenantPolicyAndQuota,
+  consumeTenantQuota,
+  rollbackTenantQuota,
+} from "./services/quota.js";
 import type { fetchRepoConfig } from "./services/repoConfig.js";
 
 export type InstallationOctokit = Awaited<
@@ -27,7 +32,9 @@ export interface WorkerDependencies {
   diagnoseFailure: typeof diagnoseFailure;
   postDiagnosisComment: typeof postDiagnosisComment;
   createFixPr: typeof createFixPr;
-  resolveTenantPolicyAndQuota: typeof resolveTenantPolicyAndQuota;
+  checkTenantPolicyAndQuota: typeof checkTenantPolicyAndQuota;
+  consumeTenantQuota: typeof consumeTenantQuota;
+  rollbackTenantQuota: typeof rollbackTenantQuota;
   fetchRepoConfig: typeof fetchRepoConfig;
   tokenCache?: InstallationTokenCache;
   quotaRedisClient?: QuotaRedisClient;

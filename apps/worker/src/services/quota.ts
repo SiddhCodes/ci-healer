@@ -5,6 +5,7 @@ import {
   User,
   decryptSecret,
   type IInstallationSettings,
+  type UserPlan,
 } from "@ci-healer/db";
 
 export interface TenantQuotaResolution {
@@ -12,12 +13,32 @@ export interface TenantQuotaResolution {
   reason?: string;
   geminiApiKey?: string;
   ownerLogin?: string;
+  userGithubId?: string;
+  userPlan?: UserPlan;
+  monthlyLimit?: number | null;
   installationSettings: IInstallationSettings;
 }
 
 export interface QuotaRedisClient {
+  get(key: string): Promise<string | null>;
+  set(
+    key: string,
+    value: string,
+    expiryMode: "EX",
+    time: number,
+    setMode: "NX",
+  ): Promise<"OK" | null>;
   incr(key: string): Promise<number>;
+  decr(key: string): Promise<number>;
+  del(key: string): Promise<number>;
   expire(key: string, seconds: number): Promise<number>;
+}
+
+export interface ConsumeQuotaResult {
+  charged: boolean;
+  alreadyCharged?: boolean;
+  exceeded?: boolean;
+  reason?: string;
 }
 
 const DEFAULT_SETTINGS: IInstallationSettings = {
@@ -26,11 +47,41 @@ const DEFAULT_SETTINGS: IInstallationSettings = {
   allowedCategories: [],
 };
 
+const QUOTA_CHARGE_LOCK_TTL_SECONDS = 60 * 60 * 24 * 7;
+const MONTHLY_QUOTA_KEY_TTL_SECONDS = 60 * 60 * 24 * 35;
+
 function nextQuotaResetDate(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
 }
 
-export async function resolveTenantPolicyAndQuota(
+function getMonthlyRedisKey(githubId: string, now: Date): string {
+  const monthKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+  return `quota:user:${githubId}:${monthKey}`;
+}
+
+function getChargeLockKey(chargeKey: string): string {
+  return `quota:charged:${chargeKey}`;
+}
+
+async function rollbackRedisMonthlyCount(
+  redisClient: QuotaRedisClient,
+  redisKey: string,
+): Promise<void> {
+  try {
+    const after = await redisClient.decr(redisKey);
+    if (after < 0) {
+      await redisClient.del(redisKey);
+    }
+  } catch {
+    // Best-effort compensation when Redis is unreachable.
+  }
+}
+
+/**
+ * Read-only pre-flight check of installation suspension, BYOK decryption,
+ * and quota availability. Does NOT increment usage counters.
+ */
+export async function checkTenantPolicyAndQuota(
   installationId: number,
   options: {
     redisClient?: QuotaRedisClient;
@@ -72,6 +123,7 @@ export async function resolveTenantPolicyAndQuota(
   }
 
   const now = new Date();
+  let effectiveUsed = user.monthlyHealsUsed;
   if (user.quotaResetAt <= now) {
     await User.updateOne(
       { githubId: user.githubId, quotaResetAt: { $lte: now } },
@@ -82,6 +134,7 @@ export async function resolveTenantPolicyAndQuota(
         },
       },
     );
+    effectiveUsed = 0;
   }
 
   const limit = PLAN_MONTHLY_QUOTAS[user.plan];
@@ -95,53 +148,174 @@ export async function resolveTenantPolicyAndQuota(
   }
 
   if (Number.isFinite(limit)) {
+    let redisUsed = 0;
     if (options.redisClient) {
-      const monthKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
-      const redisKey = `quota:user:${user.githubId}:${monthKey}`;
-      const count = await options.redisClient.incr(redisKey);
-      if (count === 1) {
-        await options.redisClient.expire(redisKey, 60 * 60 * 24 * 35);
-      }
-      if (count > limit) {
-        return {
-          allowed: false,
-          reason: `Monthly diagnosis quota (${limit}) exceeded for plan '${user.plan}'`,
-          ownerLogin: installation.accountLogin,
-          installationSettings,
-        };
+      try {
+        const raw = await options.redisClient.get(
+          getMonthlyRedisKey(user.githubId, now),
+        );
+        redisUsed = raw ? Number.parseInt(raw, 10) || 0 : 0;
+      } catch {
+        redisUsed = 0;
       }
     }
 
-    const updated = await User.findOneAndUpdate(
-      {
-        githubId: user.githubId,
-        monthlyHealsUsed: { $lt: limit },
-      },
-      {
-        $inc: { monthlyHealsUsed: 1 },
-      },
-      { new: true },
-    ).lean();
-
-    if (!updated) {
+    if (Math.max(effectiveUsed, redisUsed) >= limit) {
       return {
         allowed: false,
         reason: `Monthly diagnosis quota (${limit}) exceeded for plan '${user.plan}'`,
         ownerLogin: installation.accountLogin,
+        userGithubId: user.githubId,
+        userPlan: user.plan,
+        monthlyLimit: limit,
         installationSettings,
       };
     }
-  } else {
-    await User.updateOne(
-      { githubId: user.githubId },
-      { $inc: { monthlyHealsUsed: 1 } },
-    );
   }
 
   return {
     allowed: true,
     geminiApiKey: decryptedApiKey,
     ownerLogin: installation.accountLogin,
+    userGithubId: user.githubId,
+    userPlan: user.plan,
+    monthlyLimit: Number.isFinite(limit) ? limit : null,
     installationSettings,
   };
+}
+
+/**
+ * Idempotently consumes 1 diagnosis unit after execution passes pre-flight checks.
+ * Prevents double-charging on BullMQ retries via Redis SET NX lock and compensates
+ * Redis if Mongo persistence fails or quota is exhausted concurrently.
+ */
+export async function consumeTenantQuota(
+  policy: TenantQuotaResolution,
+  options: {
+    chargeKey: string;
+    redisClient?: QuotaRedisClient;
+  },
+): Promise<ConsumeQuotaResult> {
+  if (!policy.userGithubId) {
+    return { charged: false };
+  }
+
+  const lockKey = getChargeLockKey(options.chargeKey);
+  if (options.redisClient) {
+    const acquired = await options.redisClient.set(
+      lockKey,
+      "1",
+      "EX",
+      QUOTA_CHARGE_LOCK_TTL_SECONDS,
+      "NX",
+    );
+    if (acquired !== "OK") {
+      return { charged: false, alreadyCharged: true };
+    }
+  }
+
+  const now = new Date();
+  const monthlyRedisKey = getMonthlyRedisKey(policy.userGithubId, now);
+  const limit = policy.monthlyLimit ?? null;
+  let redisIncremented = false;
+
+  try {
+    if (limit !== null) {
+      if (options.redisClient) {
+        const count = await options.redisClient.incr(monthlyRedisKey);
+        redisIncremented = true;
+        if (count === 1) {
+          await options.redisClient.expire(
+            monthlyRedisKey,
+            MONTHLY_QUOTA_KEY_TTL_SECONDS,
+          );
+        }
+        if (count > limit) {
+          await rollbackRedisMonthlyCount(options.redisClient, monthlyRedisKey);
+          await options.redisClient.del(lockKey).catch(() => {});
+          return {
+            charged: false,
+            exceeded: true,
+            reason: `Monthly diagnosis quota (${limit}) exceeded for plan '${policy.userPlan ?? "free"}'`,
+          };
+        }
+      }
+
+      const updated = await User.findOneAndUpdate(
+        {
+          githubId: policy.userGithubId,
+          monthlyHealsUsed: { $lt: limit },
+        },
+        {
+          $inc: { monthlyHealsUsed: 1 },
+        },
+        { new: true },
+      ).lean();
+
+      if (!updated) {
+        if (options.redisClient && redisIncremented) {
+          await rollbackRedisMonthlyCount(options.redisClient, monthlyRedisKey);
+        }
+        if (options.redisClient) {
+          await options.redisClient.del(lockKey).catch(() => {});
+        }
+        return {
+          charged: false,
+          exceeded: true,
+          reason: `Monthly diagnosis quota (${limit}) exceeded for plan '${policy.userPlan ?? "free"}'`,
+        };
+      }
+
+      return { charged: true };
+    }
+
+    await User.updateOne(
+      { githubId: policy.userGithubId },
+      { $inc: { monthlyHealsUsed: 1 } },
+    );
+    return { charged: true };
+  } catch (error) {
+    if (options.redisClient) {
+      if (redisIncremented) {
+        await rollbackRedisMonthlyCount(options.redisClient, monthlyRedisKey);
+      }
+      await options.redisClient.del(lockKey).catch(() => {});
+    }
+    throw error;
+  }
+}
+
+/**
+ * Compensating rollback invoked when an unexpected failure occurs after quota
+ * consumption so Redis counters, Mongo usage, and retry idempotency stay in sync.
+ */
+export async function rollbackTenantQuota(
+  policy: TenantQuotaResolution,
+  options: {
+    chargeKey: string;
+    redisClient?: QuotaRedisClient;
+  },
+): Promise<void> {
+  if (!policy.userGithubId) {
+    return;
+  }
+
+  const now = new Date();
+  const monthlyRedisKey = getMonthlyRedisKey(policy.userGithubId, now);
+  const lockKey = getChargeLockKey(options.chargeKey);
+
+  await User.updateOne(
+    {
+      githubId: policy.userGithubId,
+      monthlyHealsUsed: { $gt: 0 },
+    },
+    { $inc: { monthlyHealsUsed: -1 } },
+  ).catch(() => {});
+
+  if (options.redisClient) {
+    if (policy.monthlyLimit !== null && policy.monthlyLimit !== undefined) {
+      await rollbackRedisMonthlyCount(options.redisClient, monthlyRedisKey);
+    }
+    await options.redisClient.del(lockKey).catch(() => {});
+  }
 }
