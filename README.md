@@ -1,5 +1,7 @@
 # CI-Healer — Autonomous CI Failure Debugger & Self-Healing Draft PR SaaS
 
+![CI](https://github.com/SiddhCodes/ci-healer/actions/workflows/ci.yml/badge.svg)
+
 CI-Healer is a multi-tenant TypeScript monorepo built with **pnpm** and **Turborepo**. It listens to GitHub Actions `workflow_run` failure webhooks, deduplicates parallel matrix jobs in Redis, slices raw CI logs down to exact stack traces, diagnoses root causes with **Google Gemini (`gemini-2.5-flash`)**, posts diagnostic comments, opens guardrail-checked **Draft Fix PRs**, and streams live progress to a **React + Vite + RTK Query** dashboard via Server-Sent Events (SSE).
 
 ## Architecture
