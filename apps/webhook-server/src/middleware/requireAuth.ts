@@ -87,7 +87,7 @@ export function signAuthToken(
     ...(payload.installationIds
       ? { installationIds: payload.installationIds }
       : {}),
-    exp: nowSec + (payload.expiresInSeconds ?? 60 * 60 * 24 * 7),
+    exp: nowSec + (payload.expiresInSeconds ?? DEFAULT_JWT_EXPIRY_SECONDS),
   };
   const encodedBody = base64UrlEncode(JSON.stringify(body));
   const signingInput = `${header}.${encodedBody}`;
@@ -164,7 +164,8 @@ function extractSessionToken(req: Request): string | null {
   return null;
 }
 
-export const AUTH_INSTALLATION_CACHE_TTL_SECONDS = 60;
+const DEFAULT_JWT_EXPIRY_SECONDS = 60 * 60 * 24 * 7;
+const AUTH_INSTALLATION_CACHE_TTL_SECONDS = 60;
 
 export interface InstallationIdsCache {
   get(githubId: string): Promise<number[] | null>;
@@ -176,7 +177,7 @@ export interface InstallationIdsCache {
   invalidate(githubId: string): Promise<void>;
 }
 
-export function getAuthInstallationCacheKey(githubId: string): string {
+function getAuthInstallationCacheKey(githubId: string): string {
   return `auth:inst_ids:${githubId}`;
 }
 

@@ -21,6 +21,11 @@ import { GITHUB_APP_SLUG } from "../store/baseApi";
 import { useGetInstallationsQuery } from "../store/installationsApi";
 import { useGetRunsQuery, useGetStatsQuery } from "../store/runsApi";
 
+const SEARCH_DEBOUNCE_MS = 300;
+const ACTIVE_RUN_POLL_INTERVAL_MS = 15_000;
+const OVERVIEW_PAGE_LIMIT = 20;
+const RUNS_TAB_PAGE_LIMIT = 50;
+
 export function DashboardPage() {
   const { selectedRepo, setSelectedRepo, hasActiveRuns } =
     useOutletContext<AppOutletContext>();
@@ -39,7 +44,7 @@ export function DashboardPage() {
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearch(searchQuery.trim());
-    }, 300);
+    }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
@@ -52,9 +57,9 @@ export function DashboardPage() {
       status: isRunsTab && statusFilter !== "all" ? statusFilter : undefined,
       search: debouncedSearch || undefined,
       page,
-      limit: isRunsTab ? 50 : 20,
+      limit: isRunsTab ? RUNS_TAB_PAGE_LIMIT : OVERVIEW_PAGE_LIMIT,
     },
-    { pollingInterval: hasActiveRuns ? 15_000 : 0 },
+    { pollingInterval: hasActiveRuns ? ACTIVE_RUN_POLL_INTERVAL_MS : 0 },
   );
 
   useEffect(() => {

@@ -10,6 +10,13 @@ import express, { type Request, type RequestHandler, type Response, Router } fro
 import { getSingleHeader, parseWithSchema } from "../middleware/validateRequest.js";
 import type { WebhookAppDependencies } from "../types.js";
 
+const BOT_BRANCH_PREFIX = "ci-healer/fix-";
+const BOT_SENDER_LOGIN_MARKER = "ci-healer";
+const QUEUE_JOB_ATTEMPTS = 3;
+const QUEUE_BACKOFF_DELAY_MS = 2000;
+const QUEUE_REMOVE_ON_COMPLETE = { count: 200, age: 24 * 3600 };
+const QUEUE_REMOVE_ON_FAIL = { count: 500, age: 7 * 24 * 3600 };
+
 export function createWebhooksRouter(
   deps: Pick<
     WebhookAppDependencies,
@@ -129,7 +136,7 @@ export function createWebhooksRouter(
 
       // Bot-branch self-loop guard (< 1ms drop).
       const isBotBranch =
-        payload.workflow_run.head_branch?.startsWith("ci-healer/fix-") ?? false;
+        payload.workflow_run.head_branch?.startsWith(BOT_BRANCH_PREFIX) ?? false;
       if (isBotBranch) {
         res.status(200).json({ ignored: "bot_branch_verification" });
         return;
@@ -137,7 +144,7 @@ export function createWebhooksRouter(
 
       const isBotSender =
         payload.sender?.type === "Bot" &&
-        (payload.sender.login?.includes("ci-healer") ?? false);
+        (payload.sender.login?.includes(BOT_SENDER_LOGIN_MARKER) ?? false);
       if (isBotSender) {
         res.status(200).json({ ignored: "bot_branch" });
         return;
@@ -198,19 +205,13 @@ export function createWebhooksRouter(
 
       await deps.queue.add(CI_DIAGNOSIS_QUEUE_NAME, jobData, {
         jobId,
-        attempts: 3,
+        attempts: QUEUE_JOB_ATTEMPTS,
         backoff: {
           type: "exponential",
-          delay: 2000,
+          delay: QUEUE_BACKOFF_DELAY_MS,
         },
-        removeOnComplete: {
-          count: 200,
-          age: 24 * 3600,
-        },
-        removeOnFail: {
-          count: 500,
-          age: 7 * 24 * 3600,
-        },
+        removeOnComplete: QUEUE_REMOVE_ON_COMPLETE,
+        removeOnFail: QUEUE_REMOVE_ON_FAIL,
       });
 
       res.status(202).json({

@@ -13,6 +13,10 @@ import {
 import { parseWithSchema } from "../middleware/validateRequest.js";
 import type { WebhookAppDependencies } from "../types.js";
 
+const OAUTH_STATE_BYTES = 24;
+const OAUTH_STATE_COOKIE_MAX_AGE_MS = 10 * 60 * 1000;
+const SESSION_COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
 const ByokPayloadSchema = z.object({
   apiKey: z.string().trim().min(10, "Invalid Gemini API key"),
 });
@@ -34,7 +38,7 @@ export function createAuthRouter(
       return;
     }
 
-    const state = randomBytes(24).toString("hex");
+    const state = randomBytes(OAUTH_STATE_BYTES).toString("hex");
     const callbackUrl =
       process.env.GITHUB_CALLBACK_URL ??
       `http://localhost:${process.env.PORT ?? 3000}/api/auth/github/callback`;
@@ -43,7 +47,7 @@ export function createAuthRouter(
       httpOnly: true,
       sameSite: options.isProd ? "none" : "lax",
       secure: options.isProd,
-      maxAge: 10 * 60 * 1000,
+      maxAge: OAUTH_STATE_COOKIE_MAX_AGE_MS,
       path: "/",
     });
 
@@ -99,7 +103,7 @@ export function createAuthRouter(
         httpOnly: true,
         sameSite: options.isProd ? "none" : "lax",
         secure: options.isProd,
-        maxAge: 7 * 24 * 60 * 60 * 1000,
+        maxAge: SESSION_COOKIE_MAX_AGE_MS,
         path: "/",
       });
 

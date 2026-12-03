@@ -22,7 +22,10 @@ export interface GetRunsQueryParams {
   limit?: number;
 }
 
-export function doesRunMatchQueryFilters(
+const TERMINAL_RUN_STATUSES = new Set(["completed", "pr_opened", "failed"]);
+const SSE_REVALIDATION_STAGES = new Set(["pr_opened", "completed", "failed"]);
+
+function doesRunMatchQueryFilters(
   run: RunListItemDto,
   params?: GetRunsQueryParams | void,
 ): boolean {
@@ -115,12 +118,9 @@ export function applyDiagnosisStreamEventToRunsCache(
       payload.draftPrNumber ?? previous?.draftPrNumber ?? null,
     draftPrUrl: payload.draftPrUrl ?? previous?.draftPrUrl ?? null,
     createdAt: previous?.createdAt ?? payload.timestamp,
-    completedAt:
-      payload.status === "completed" ||
-      payload.status === "pr_opened" ||
-      payload.status === "failed"
-        ? payload.timestamp
-        : null,
+    completedAt: TERMINAL_RUN_STATUSES.has(payload.status)
+      ? payload.timestamp
+      : null,
   };
 
   const matchesFilters = doesRunMatchQueryFilters(updatedItem, arg);
@@ -144,14 +144,8 @@ export function applyDiagnosisStreamEventToRunsCache(
     );
   }
 
-  const wasTerminal =
-    previous?.status === "completed" ||
-    previous?.status === "pr_opened" ||
-    previous?.status === "failed";
-  const isTerminal =
-    payload.status === "completed" ||
-    payload.status === "pr_opened" ||
-    payload.status === "failed";
+  const wasTerminal = previous ? TERMINAL_RUN_STATUSES.has(previous.status) : false;
+  const isTerminal = TERMINAL_RUN_STATUSES.has(payload.status);
 
   if (!wasTerminal && isTerminal) {
     draft.stats.totalRunsAnalyzed += 1;
@@ -236,11 +230,7 @@ export const runsApi = baseApi.injectEndpoints({
                   applyDiagnosisStreamEventToRunsCache(draft, payload, arg);
                 });
 
-                if (
-                  payload.stage === "pr_opened" ||
-                  payload.stage === "completed" ||
-                  payload.stage === "failed"
-                ) {
+                if (SSE_REVALIDATION_STAGES.has(payload.stage)) {
                   dispatch(
                     baseApi.util.invalidateTags([
                       { type: "Runs", id: payload.runRecordId },

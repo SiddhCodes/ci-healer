@@ -2,6 +2,8 @@ import { type RequestHandler, type Response, Router } from "express";
 import type { AuthenticatedRequest } from "../middleware/requireAuth.js";
 import type { WebhookAppDependencies } from "../types.js";
 
+const SSE_KEEPALIVE_INTERVAL_MS = 25_000;
+
 export function createEventsRouter(
   deps: Pick<WebhookAppDependencies, "eventsBroker">,
   requireAuth: RequestHandler,
@@ -39,7 +41,7 @@ export function createEventsRouter(
         if (!res.writableEnded) {
           res.write(": keepalive\n\n");
         }
-      }, 25_000);
+      }, SSE_KEEPALIVE_INTERVAL_MS);
 
       let cleanedUp = false;
       const cleanup = () => {

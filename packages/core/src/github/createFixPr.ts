@@ -148,6 +148,146 @@ async function findOpenPullByBranch(
   return openPulls.find((pr) => pr.head?.ref === branchName);
 }
 
+async function linkDraftPrToComment(params: {
+  octokit: Octokit;
+  owner: string;
+  repo: string;
+  prNumber: number | null;
+  existingCommentId?: number;
+  workflowRunId: number;
+  workflowName: string;
+  htmlUrl: string;
+  headSha: string;
+  diagnosis: DiagnosisResult;
+  sanitizedJobs: SanitizedJobLog[];
+  draftPrNumber: number;
+  draftPrUrl: string;
+  branchName: string;
+}): Promise<void> {
+  if (params.prNumber === null) {
+    return;
+  }
+
+  const targetCommentId =
+    params.existingCommentId ??
+    (await findDiagnosisCommentId(
+      params.octokit,
+      params.owner,
+      params.repo,
+      params.prNumber,
+      buildDiagnosisCommentMarker(params.workflowRunId),
+    ));
+
+  if (targetCommentId === undefined) {
+    return;
+  }
+
+  const updatedBody = formatDiagnosisComment({
+    workflowRunId: params.workflowRunId,
+    workflowName: params.workflowName,
+    htmlUrl: params.htmlUrl,
+    headSha: params.headSha,
+    diagnosis: params.diagnosis,
+    sanitizedJobs: params.sanitizedJobs,
+    draftFixPr: {
+      number: params.draftPrNumber,
+      url: params.draftPrUrl,
+      branch: params.branchName,
+    },
+  });
+
+  await params.octokit.issues.updateComment({
+    owner: params.owner,
+    repo: params.repo,
+    comment_id: targetCommentId,
+    body: updatedBody,
+  });
+}
+
+async function preparePatchedFiles(params: {
+  octokit: Octokit;
+  owner: string;
+  repo: string;
+  headBranch: string;
+  patches: DiagnosisPatch[];
+  warn: (message: string, meta?: Record<string, unknown>) => void;
+}): Promise<
+  { ok: true; files: PreparedFilePatch[] } | { ok: false; reason: string }
+> {
+  const patchesByFile = new Map<string, DiagnosisPatch[]>();
+  for (const patch of params.patches) {
+    const existing = patchesByFile.get(patch.filePath) ?? [];
+    existing.push(patch);
+    patchesByFile.set(patch.filePath, existing);
+  }
+
+  const preparedFiles: PreparedFilePatch[] = [];
+
+  for (const [filePath, filePatches] of patchesByFile.entries()) {
+    let data: unknown;
+    try {
+      const response = await params.octokit.repos.getContent({
+        owner: params.owner,
+        repo: params.repo,
+        path: filePath,
+        ref: params.headBranch,
+      });
+      data = response.data;
+    } catch (error) {
+      const reason = `Failed to fetch ${filePath} on ${params.headBranch}: ${error instanceof Error ? error.message : String(error)}`;
+      params.warn("createFixPr.abort_fetch_failed", {
+        filePath,
+        headBranch: params.headBranch,
+        reason,
+      });
+      return { ok: false, reason };
+    }
+
+    if (
+      !data ||
+      Array.isArray(data) ||
+      typeof data !== "object" ||
+      !("type" in data) ||
+      data.type !== "file" ||
+      !("content" in data) ||
+      typeof data.content !== "string" ||
+      !("sha" in data) ||
+      typeof data.sha !== "string"
+    ) {
+      const reason = `Target path ${filePath} is not a readable file`;
+      params.warn("createFixPr.abort_invalid_file", { filePath, reason });
+      return { ok: false, reason };
+    }
+
+    let currentContent = Buffer.from(data.content, "base64").toString("utf8");
+    const rationales: string[] = [];
+
+    for (const patch of filePatches) {
+      const applied = applyUniquePatch(
+        currentContent,
+        patch.originalSnippet,
+        patch.replacementSnippet,
+      );
+      if (!applied.ok) {
+        const reason = `Patch verification failed for ${filePath}: ${applied.reason}`;
+        params.warn("createFixPr.abort_patch_mismatch", { filePath, reason });
+        return { ok: false, reason };
+      }
+      currentContent = applied.updatedContent;
+      rationales.push(patch.rationale);
+    }
+
+    preparedFiles.push({
+      filePath,
+      sha: data.sha,
+      updatedContent: currentContent,
+      rationales,
+    });
+  }
+
+  return { ok: true, files: preparedFiles };
+}
+
 export async function createFixPr(
   octokit: Octokit,
   params: CreateFixPrParams,
@@ -174,39 +314,22 @@ export async function createFixPr(
   const branchName = `ci-healer/fix-${workflowRunId}-attempt-${runAttempt}`;
   const existingPr = await findOpenPullByBranch(octokit, owner, repo, branchName);
   if (existingPr) {
-    if (params.prNumber !== null) {
-      const targetCommentId =
-        params.existingCommentId ??
-        (await findDiagnosisCommentId(
-          octokit,
-          owner,
-          repo,
-          params.prNumber,
-          buildDiagnosisCommentMarker(workflowRunId),
-        ));
-
-      if (targetCommentId !== undefined) {
-        const updatedBody = formatDiagnosisComment({
-          workflowRunId,
-          workflowName: params.workflowName,
-          htmlUrl: params.htmlUrl,
-          headSha,
-          diagnosis,
-          sanitizedJobs: params.sanitizedJobs,
-          draftFixPr: {
-            number: existingPr.number,
-            url: existingPr.html_url,
-            branch: branchName,
-          },
-        });
-        await octokit.issues.updateComment({
-          owner,
-          repo,
-          comment_id: targetCommentId,
-          body: updatedBody,
-        });
-      }
-    }
+    await linkDraftPrToComment({
+      octokit,
+      owner,
+      repo,
+      prNumber: params.prNumber,
+      existingCommentId: params.existingCommentId,
+      workflowRunId,
+      workflowName: params.workflowName,
+      htmlUrl: params.htmlUrl,
+      headSha,
+      diagnosis,
+      sanitizedJobs: params.sanitizedJobs,
+      draftPrNumber: existingPr.number,
+      draftPrUrl: existingPr.html_url,
+      branchName,
+    });
 
     return {
       created: true,
@@ -220,72 +343,16 @@ export async function createFixPr(
     params.logger?.warn(message, meta);
   };
 
-  // Group patches by filePath so multiple edits in one file apply sequentially.
-  const patchesByFile = new Map<string, DiagnosisPatch[]>();
-  for (const patch of diagnosis.patches) {
-    const existing = patchesByFile.get(patch.filePath) ?? [];
-    existing.push(patch);
-    patchesByFile.set(patch.filePath, existing);
-  }
-
-  const preparedFiles: PreparedFilePatch[] = [];
-
-  for (const [filePath, filePatches] of patchesByFile.entries()) {
-    let data: unknown;
-    try {
-      const response = await octokit.repos.getContent({
-        owner,
-        repo,
-        path: filePath,
-        ref: headBranch,
-      });
-      data = response.data;
-    } catch (error) {
-      const reason = `Failed to fetch ${filePath} on ${headBranch}: ${error instanceof Error ? error.message : String(error)}`;
-      warn("createFixPr.abort_fetch_failed", { filePath, headBranch, reason });
-      return { created: false, reason };
-    }
-
-    if (
-      !data ||
-      Array.isArray(data) ||
-      typeof data !== "object" ||
-      !("type" in data) ||
-      data.type !== "file" ||
-      !("content" in data) ||
-      typeof data.content !== "string" ||
-      !("sha" in data) ||
-      typeof data.sha !== "string"
-    ) {
-      const reason = `Target path ${filePath} is not a readable file`;
-      warn("createFixPr.abort_invalid_file", { filePath, reason });
-      return { created: false, reason };
-    }
-
-    let currentContent = Buffer.from(data.content, "base64").toString("utf8");
-    const rationales: string[] = [];
-
-    for (const patch of filePatches) {
-      const applied = applyUniquePatch(
-        currentContent,
-        patch.originalSnippet,
-        patch.replacementSnippet,
-      );
-      if (!applied.ok) {
-        const reason = `Patch verification failed for ${filePath}: ${applied.reason}`;
-        warn("createFixPr.abort_patch_mismatch", { filePath, reason });
-        return { created: false, reason };
-      }
-      currentContent = applied.updatedContent;
-      rationales.push(patch.rationale);
-    }
-
-    preparedFiles.push({
-      filePath,
-      sha: data.sha,
-      updatedContent: currentContent,
-      rationales,
-    });
+  const prepared = await preparePatchedFiles({
+    octokit,
+    owner,
+    repo,
+    headBranch,
+    patches: diagnosis.patches,
+    warn,
+  });
+  if (!prepared.ok) {
+    return { created: false, reason: prepared.reason };
   }
 
   const commitMessage = `fix(ci): ${diagnosis.rootCauseTitle}`;
@@ -297,7 +364,7 @@ export async function createFixPr(
     sha: headSha,
   });
 
-  for (const file of preparedFiles) {
+  for (const file of prepared.files) {
     await octokit.repos.createOrUpdateFileContents({
       owner,
       repo,
@@ -325,43 +392,22 @@ export async function createFixPr(
     draft: true,
   });
 
-  if (params.prNumber !== null) {
-    let targetCommentId = params.existingCommentId;
-
-    if (targetCommentId === undefined) {
-      const marker = buildDiagnosisCommentMarker(workflowRunId);
-      targetCommentId = await findDiagnosisCommentId(
-        octokit,
-        owner,
-        repo,
-        params.prNumber,
-        marker,
-      );
-    }
-
-    if (targetCommentId !== undefined) {
-      const updatedBody = formatDiagnosisComment({
-        workflowRunId,
-        workflowName: params.workflowName,
-        htmlUrl: params.htmlUrl,
-        headSha,
-        diagnosis,
-        sanitizedJobs: params.sanitizedJobs,
-        draftFixPr: {
-          number: createdPr.number,
-          url: createdPr.html_url,
-          branch: branchName,
-        },
-      });
-
-      await octokit.issues.updateComment({
-        owner,
-        repo,
-        comment_id: targetCommentId,
-        body: updatedBody,
-      });
-    }
-  }
+  await linkDraftPrToComment({
+    octokit,
+    owner,
+    repo,
+    prNumber: params.prNumber,
+    existingCommentId: params.existingCommentId,
+    workflowRunId,
+    workflowName: params.workflowName,
+    htmlUrl: params.htmlUrl,
+    headSha,
+    diagnosis,
+    sanitizedJobs: params.sanitizedJobs,
+    draftPrNumber: createdPr.number,
+    draftPrUrl: createdPr.html_url,
+    branchName,
+  });
 
   return {
     created: true,

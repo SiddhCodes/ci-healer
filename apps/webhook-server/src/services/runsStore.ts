@@ -36,6 +36,9 @@ export interface RunsStore {
 }
 
 const NON_BOT_BRANCH_FILTER = { $not: /^ci-healer\/fix-/ };
+const DEFAULT_PAGE_LIMIT = 20;
+const MAX_PAGE_LIMIT = 100;
+const TERMINAL_RUN_STATUSES = ["completed", "pr_opened", "failed"] as const;
 
 async function computeAggregatedStats(
   installationIds?: number[],
@@ -77,7 +80,7 @@ async function computeAggregatedStats(
     await Promise.all([
       WorkflowRunRecord.countDocuments({
         ...tenantRunFilter,
-        status: { $in: ["completed", "pr_opened", "failed"] },
+        status: { $in: [...TERMINAL_RUN_STATUSES] },
       }),
       WorkflowRunRecord.countDocuments({
         ...tenantRunFilter,
@@ -118,7 +121,10 @@ async function computeAggregatedStats(
 export function createMongoRunsStore(): RunsStore {
   return {
     async listRuns(filter: ListRunsFilter): Promise<PaginatedRunsResponseDto> {
-      const limit = Math.min(Math.max(1, filter.limit ?? 20), 100);
+      const limit = Math.min(
+        Math.max(1, filter.limit ?? DEFAULT_PAGE_LIMIT),
+        MAX_PAGE_LIMIT,
+      );
       const page = Math.max(1, filter.page ?? 1);
       const skip = (page - 1) * limit;
 

@@ -15,6 +15,13 @@ import type { WebhookAppDependencies } from "./types.js";
 
 export type { DiagnosisQueue, WebhookAppDependencies } from "./types.js";
 
+const AUTH_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_RATE_LIMIT_MAX = 60;
+const AUTH_RATE_LIMIT_PREFIX = "rl:auth:";
+const WEBHOOK_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const WEBHOOK_RATE_LIMIT_MAX = 300;
+const WEBHOOK_RATE_LIMIT_PREFIX = "rl:webhook:";
+
 export function createApp(deps: WebhookAppDependencies): Express {
   const app = express();
   const requireAuth = createRequireAuthMiddleware(deps.authResolver);
@@ -47,22 +54,22 @@ export function createApp(deps: WebhookAppDependencies): Express {
       : undefined;
 
   const authRateLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    limit: deps.rateLimitConfig?.authMax ?? 60,
+    windowMs: AUTH_RATE_LIMIT_WINDOW_MS,
+    limit: deps.rateLimitConfig?.authMax ?? AUTH_RATE_LIMIT_MAX,
     standardHeaders: "draft-7",
     legacyHeaders: false,
     passOnStoreError: true,
-    store: makeRateLimitStore("rl:auth:"),
+    store: makeRateLimitStore(AUTH_RATE_LIMIT_PREFIX),
     message: { error: "Too many authentication requests, try again later" },
   });
 
   const webhookRateLimiter = rateLimit({
-    windowMs: 60 * 1000,
-    limit: deps.rateLimitConfig?.webhookMax ?? 300,
+    windowMs: WEBHOOK_RATE_LIMIT_WINDOW_MS,
+    limit: deps.rateLimitConfig?.webhookMax ?? WEBHOOK_RATE_LIMIT_MAX,
     standardHeaders: "draft-7",
     legacyHeaders: false,
     passOnStoreError: true,
-    store: makeRateLimitStore("rl:webhook:"),
+    store: makeRateLimitStore(WEBHOOK_RATE_LIMIT_PREFIX),
     message: { error: "Webhook rate limit exceeded" },
   });
 
