@@ -15,7 +15,7 @@ const GUARDRAILS = [
   {
     title: "Zero Auto-Merge",
     description:
-      "Always opens Draft PRs on isolated branches and drops bot-branch webhook loops in < 1ms.",
+      "Always opens Draft PRs on isolated branches with an O(1) bot-branch self-loop guard.",
     icon: GitPullRequestDraft,
   },
   {

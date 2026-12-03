@@ -209,7 +209,7 @@ export function CircuitDiagram() {
   return (
     <div
       className="relative mx-auto mt-10 w-full max-w-[940px] aspect-[940/280] select-none"
-      aria-label="CI-Healer circuit diagram: failing CI inputs flow into the core engine and output verified Draft PRs"
+      aria-label="CI-Healer circuit diagram: failing CI inputs flow into the core engine and output guardrail-checked Draft PRs"
     >
       <svg
         viewBox="0 0 940 280"
@@ -339,7 +339,7 @@ export function CircuitDiagram() {
 
       <div style={posStyle(640, 36)} className="absolute z-10">
         <span className="inline-flex items-center whitespace-nowrap rounded-full border border-[#BBF7D0] bg-white px-2 py-0.5 text-[9px] font-medium text-[#15803D] sm:px-2.5 sm:text-[11px]">
-          PR Verified
+          Guardrail-Checked PR
         </span>
       </div>
 
@@ -355,7 +355,7 @@ export function CircuitDiagram() {
         style={posStyle(650, 184)}
         className="absolute z-10 whitespace-nowrap text-[9px] text-[#6B6B6B] sm:text-[11px]"
       >
-        Source-only verified fix
+        Source-only guardrail-checked fix
       </div>
     </div>
   );

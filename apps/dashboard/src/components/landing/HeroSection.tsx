@@ -14,7 +14,7 @@ export function HeroSection() {
 
         <p className="mt-6 max-w-[520px] text-center text-[17px] leading-[27px] text-[#555555] sm:text-[18px] sm:leading-[28px]">
           CI-Healer captures failing GitHub Actions logs, isolates root causes
-          with Gemini, and opens verified Draft PRs automatically.
+          with Gemini, and opens guardrail-checked Draft PRs automatically.
         </p>
 
         <div className="mt-8 flex flex-wrap items-center justify-center gap-[10px]">

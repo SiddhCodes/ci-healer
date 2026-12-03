@@ -31,7 +31,7 @@ export function HowItWorksSection() {
             How it works
           </p>
           <h2 className="mt-2.5 text-[30px] font-medium leading-[1.15] tracking-[-0.03em] text-[#111111] sm:text-[36px]">
-            From failing workflow run to verified Draft PR
+            From failing workflow run to guardrail-checked Draft PR
           </h2>
         </div>
 

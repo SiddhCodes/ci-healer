@@ -134,7 +134,7 @@ export function createWebhooksRouter(
       );
       if (!payload) return;
 
-      // Bot-branch self-loop guard (< 1ms drop).
+      // O(1) bot-branch self-loop guard.
       const isBotBranch =
         payload.workflow_run.head_branch?.startsWith(BOT_BRANCH_PREFIX) ?? false;
       if (isBotBranch) {
