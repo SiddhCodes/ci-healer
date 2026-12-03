@@ -31,7 +31,11 @@ export function QuotaCard({
           to="/settings"
           className="inline-flex h-7 items-center rounded-[6px] bg-[#171717] px-2.5 text-[12px] font-medium text-white transition hover:bg-[#333333]"
         >
-          {plan === "byok" ? "BYOK Active" : "BYOK Unlimited"}
+          {plan === "byok"
+            ? "BYOK Active"
+            : plan === "pro"
+              ? "Pro Plan"
+              : "BYOK Unlimited"}
         </Link>
       </div>
 

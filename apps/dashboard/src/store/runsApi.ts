@@ -6,12 +6,8 @@ import type {
   RunDetailDto,
   RunListItemDto,
 } from "@ci-healer/shared";
-import { API_BASE_URL, baseApi } from "./baseApi";
-import {
-  sseConnected,
-  sseEventReceived,
-  sseReconnecting,
-} from "./telemetrySlice";
+import { baseApi } from "./baseApi";
+import { subscribeToDiagnosisEvents } from "./sseConnection";
 
 export interface GetRunsQueryParams {
   repoFullName?: string;
@@ -187,76 +183,40 @@ export const runsApi = baseApi.injectEndpoints({
           arg,
           { updateCachedData, cacheDataLoaded, cacheEntryRemoved, dispatch },
         ) {
-          if (
-            typeof window === "undefined" ||
-            typeof EventSource === "undefined"
-          ) {
-            return;
-          }
-
-          let eventSource: EventSource | undefined;
+          let unsubscribe: (() => void) | undefined;
           try {
             await cacheDataLoaded;
 
-            eventSource = new EventSource(
-              `${API_BASE_URL}/api/events/stream`,
-              { withCredentials: true },
-            );
-
-            const handleConnected = () => {
-              dispatch(sseConnected());
-            };
-
-            const handleError = () => {
-              dispatch(sseReconnecting());
-            };
-
-            const handleDiagnosisStatus = (event: MessageEvent<string>) => {
-              try {
-                const payload = JSON.parse(event.data) as DiagnosisStreamEvent;
-                if (payload.type !== "diagnosis.status") return;
-
-                dispatch(sseEventReceived(payload));
-
-                if (
-                  arg?.repoFullName &&
-                  arg.repoFullName !== "all" &&
-                  payload.repoFullName !== arg.repoFullName
-                ) {
-                  return;
-                }
-
-                updateCachedData((draft) => {
-                  applyDiagnosisStreamEventToRunsCache(draft, payload, arg);
-                });
-
-                if (SSE_REVALIDATION_STAGES.has(payload.stage)) {
-                  dispatch(
-                    baseApi.util.invalidateTags([
-                      { type: "Runs", id: payload.runRecordId },
-                      { type: "Runs", id: "STATS" },
-                      "User",
-                    ]),
-                  );
-                }
-              } catch {
-                // Ignore malformed SSE event payloads.
+            unsubscribe = subscribeToDiagnosisEvents((payload) => {
+              if (
+                arg?.repoFullName &&
+                arg.repoFullName !== "all" &&
+                payload.repoFullName !== arg.repoFullName
+              ) {
+                return;
               }
-            };
 
-            eventSource.addEventListener("open", handleConnected);
-            eventSource.addEventListener("connected", handleConnected);
-            eventSource.addEventListener("error", handleError);
-            eventSource.addEventListener(
-              "diagnosis.status",
-              handleDiagnosisStatus as EventListener,
-            );
+              updateCachedData((draft) => {
+                applyDiagnosisStreamEventToRunsCache(draft, payload, arg);
+              });
+
+              if (SSE_REVALIDATION_STAGES.has(payload.stage)) {
+                dispatch(
+                  baseApi.util.invalidateTags([
+                    { type: "Runs", id: payload.runRecordId },
+                    { type: "Runs", id: "STATS" },
+                    "User",
+                  ]),
+                );
+              }
+            }, dispatch);
+
+            await cacheEntryRemoved;
           } catch {
             // Query cache removed before initial load completed.
+          } finally {
+            unsubscribe?.();
           }
-
-          await cacheEntryRemoved;
-          eventSource?.close();
         },
       },
     ),

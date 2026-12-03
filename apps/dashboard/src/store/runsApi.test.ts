@@ -2,8 +2,15 @@ import type {
   DiagnosisStreamEvent,
   PaginatedRunsResponseDto,
 } from "@ci-healer/shared";
-import { describe, expect, it } from "vitest";
-import { applyDiagnosisStreamEventToRunsCache } from "./runsApi";
+import { configureStore } from "@reduxjs/toolkit";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { baseApi } from "./baseApi";
+import { applyDiagnosisStreamEventToRunsCache, runsApi } from "./runsApi";
+import {
+  resetSseConnectionForTest,
+  subscribeToDiagnosisEvents,
+} from "./sseConnection";
+import { telemetrySlice } from "./telemetrySlice";
 
 function createDraft(
   overrides: Partial<PaginatedRunsResponseDto> = {},
@@ -128,5 +135,191 @@ describe("applyDiagnosisStreamEventToRunsCache", () => {
     );
     expect(draft.runs).toHaveLength(1);
     expect(draft.pagination.total).toBe(1);
+  });
+});
+
+interface MockEventSourceInstance {
+  url: string;
+  options: EventSourceInit | undefined;
+  close: ReturnType<typeof vi.fn>;
+  emit: (type: string, data?: string) => void;
+}
+
+function installMockEventSource() {
+  const instances: MockEventSourceInstance[] = [];
+
+  const EventSourceMock = vi.fn(function (
+    this: MockEventSourceInstance,
+    url: string,
+    options?: EventSourceInit,
+  ) {
+    const listeners = new Map<string, Set<(event: Event) => void>>();
+    const close = vi.fn();
+
+    const instance: MockEventSourceInstance = {
+      url,
+      options,
+      close,
+      emit(type: string, data?: string) {
+        const event =
+          data !== undefined
+            ? new MessageEvent(type, { data })
+            : new Event(type);
+        for (const handler of listeners.get(type) ?? []) {
+          handler(event);
+        }
+      },
+    };
+
+    Object.assign(instance, {
+      addEventListener(type: string, handler: EventListener) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(handler);
+      },
+      removeEventListener(type: string, handler: EventListener) {
+        listeners.get(type)?.delete(handler);
+      },
+    });
+
+    instances.push(instance);
+    return instance;
+  });
+
+  vi.stubGlobal("EventSource", EventSourceMock);
+  return { EventSourceMock, instances };
+}
+
+describe("reference-counted SSE EventSource manager", () => {
+  afterEach(() => {
+    resetSseConnectionForTest();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("shares a single EventSource across multiple subscribers and closes only on 1 -> 0", () => {
+    const { EventSourceMock, instances } = installMockEventSource();
+    const dispatch = vi.fn();
+    const listenerA = vi.fn();
+    const listenerB = vi.fn();
+
+    const unsubA = subscribeToDiagnosisEvents(listenerA, dispatch);
+    expect(EventSourceMock).toHaveBeenCalledTimes(1);
+    expect(instances).toHaveLength(1);
+
+    instances[0]!.emit("open");
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "telemetry/sseConnected",
+      payload: undefined,
+    });
+
+    const unsubB = subscribeToDiagnosisEvents(listenerB, dispatch);
+    expect(EventSourceMock).toHaveBeenCalledTimes(1);
+
+    const streamEvent = createEvent({
+      runRecordId: "run-shared",
+      stage: "processing",
+      status: "processing",
+    });
+    instances[0]!.emit("diagnosis.status", JSON.stringify(streamEvent));
+
+    expect(listenerA).toHaveBeenCalledTimes(1);
+    expect(listenerA).toHaveBeenCalledWith(streamEvent);
+    expect(listenerB).toHaveBeenCalledTimes(1);
+    expect(listenerB).toHaveBeenCalledWith(streamEvent);
+
+    unsubA();
+    expect(instances[0]!.close).not.toHaveBeenCalled();
+
+    unsubB();
+    expect(instances[0]!.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares one EventSource across distinct getRuns cache entries in RTK Query", async () => {
+    vi.useFakeTimers();
+    const { EventSourceMock, instances } = installMockEventSource();
+
+    vi.stubGlobal(
+      "Request",
+      class MockRequest {
+        url: string;
+        init?: RequestInit;
+        constructor(url: string, init?: RequestInit) {
+          this.url = url;
+          this.init = init;
+        }
+        clone() {
+          return this;
+        }
+      },
+    );
+
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify(createDraft()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const store = configureStore({
+      reducer: {
+        [baseApi.reducerPath]: baseApi.reducer,
+        telemetry: telemetrySlice.reducer,
+      },
+      middleware: (getDefaultMiddleware) =>
+        getDefaultMiddleware().concat(baseApi.middleware),
+    });
+
+    const subOverview = store.dispatch(
+      runsApi.endpoints.getRuns.initiate({ page: 1, limit: 20 }),
+    );
+    const subRunsTab = store.dispatch(
+      runsApi.endpoints.getRuns.initiate({
+        page: 1,
+        limit: 50,
+        status: "running",
+      }),
+    );
+
+    await Promise.all([subOverview, subRunsTab]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(EventSourceMock).toHaveBeenCalledTimes(1);
+
+    const streamEvent = createEvent({
+      runRecordId: "run-rtk-1",
+      stage: "processing",
+      status: "processing",
+      rootCauseTitle: "Missing await on async call",
+    });
+    instances[0]!.emit("diagnosis.status", JSON.stringify(streamEvent));
+
+    const overviewState = runsApi.endpoints.getRuns.select({
+      page: 1,
+      limit: 20,
+    })(store.getState());
+    const runsTabState = runsApi.endpoints.getRuns.select({
+      page: 1,
+      limit: 50,
+      status: "running",
+    })(store.getState());
+
+    expect(overviewState.data?.runs).toHaveLength(1);
+    expect(runsTabState.data?.runs).toHaveLength(1);
+    expect(store.getState().telemetry.sseStatus).toBe("connected");
+
+    subOverview.unsubscribe();
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(instances[0]!.close).not.toHaveBeenCalled();
+
+    subRunsTab.unsubscribe();
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(instances[0]!.close).toHaveBeenCalledTimes(1);
   });
 });
