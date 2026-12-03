@@ -259,4 +259,51 @@ describe("quota check, idempotent charge, and rollback", () => {
     );
     expect(monthlyEntry?.[1]).toBe("0");
   });
+
+  it("fails closed when the installation owner has no registered User document", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(Installation, "findOne").mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        installationId: 202,
+        accountLogin: "unregistered-org",
+        ownerGithubId: "gh-missing",
+        suspendedAt: null,
+        settings: {
+          autoDraftPr: true,
+          protectedPaths: [".env*"],
+          allowedCategories: [],
+        },
+      }),
+    } as never);
+    vi.spyOn(User, "findOne").mockReturnValue({
+      lean: vi.fn().mockResolvedValue(null),
+    } as never);
+
+    const policy = await checkTenantPolicyAndQuota(202);
+
+    expect(policy.allowed).toBe(false);
+    expect(policy.reason).toBe("UNREGISTERED_INSTALLATION_OWNER");
+    expect(policy.ownerLogin).toBe("unregistered-org");
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringContaining('"event":"ci_diagnosis.quota.unregistered_owner"'),
+    );
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringContaining('"installationId":202'),
+    );
+  });
+
+  it("fails closed when installation record or ownerGithubId is missing", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(Installation, "findOne").mockReturnValue({
+      lean: vi.fn().mockResolvedValue(null),
+    } as never);
+
+    const policy = await checkTenantPolicyAndQuota(303);
+
+    expect(policy.allowed).toBe(false);
+    expect(policy.reason).toBe("UNREGISTERED_INSTALLATION_OWNER");
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringContaining('"installationId":303'),
+    );
+  });
 });

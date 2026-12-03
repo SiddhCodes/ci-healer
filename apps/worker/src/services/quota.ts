@@ -7,6 +7,7 @@ import {
   type IInstallationSettings,
   type UserPlan,
 } from "@ci-healer/db";
+import { logEvent } from "./logger.js";
 
 export interface TenantQuotaResolution {
   allowed: boolean;
@@ -103,8 +104,14 @@ export async function checkTenantPolicyAndQuota(
   };
 
   if (!installation?.ownerGithubId) {
+    logEvent("warn", "ci_diagnosis.quota.unregistered_owner", {
+      installationId,
+      ownerLogin: installation?.accountLogin ?? null,
+      reason: "UNREGISTERED_INSTALLATION_OWNER",
+    });
     return {
-      allowed: true,
+      allowed: false,
+      reason: "UNREGISTERED_INSTALLATION_OWNER",
       ownerLogin: installation?.accountLogin,
       installationSettings,
     };
@@ -115,8 +122,15 @@ export async function checkTenantPolicyAndQuota(
   }).lean();
 
   if (!user) {
+    logEvent("warn", "ci_diagnosis.quota.unregistered_owner", {
+      installationId,
+      ownerLogin: installation.accountLogin,
+      ownerGithubId: installation.ownerGithubId,
+      reason: "UNREGISTERED_INSTALLATION_OWNER",
+    });
     return {
-      allowed: true,
+      allowed: false,
+      reason: "UNREGISTERED_INSTALLATION_OWNER",
       ownerLogin: installation.accountLogin,
       installationSettings,
     };
