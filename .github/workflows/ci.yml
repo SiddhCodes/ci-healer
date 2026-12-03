@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      NODE_ENV: test
+      JWT_SECRET: ci-test-jwt-secret-placeholder
+      ENCRYPTION_SECRET: ci-test-encryption-secret-placeholder
+      GITHUB_WEBHOOK_SECRET: ci-test-webhook-secret-placeholder
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint all workspaces
+        run: pnpm -r lint
+
+      - name: Typecheck all workspaces
+        run: pnpm -r typecheck
+
+      - name: Run unit and integration tests
+        run: pnpm -r test
+
+      - name: Build all workspaces
+        run: pnpm -r build
