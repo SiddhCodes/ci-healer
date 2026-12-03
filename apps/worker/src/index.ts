@@ -4,6 +4,7 @@ import {
   connectMongo,
   createRedisClient,
   disconnectMongo,
+  getRedisHealth,
   resolveStaleDiagnosisRuns,
 } from "@ci-healer/db";
 import { CI_DIAGNOSIS_QUEUE_NAME, type CiDiagnosisJob } from "@ci-healer/shared";
@@ -14,15 +15,33 @@ import {
 } from "./processors/diagnosis.processor.js";
 import { logEvent } from "./services/logger.js";
 
-async function main(): Promise<void> {
-  await connectMongo();
-  const staleResolvedCount = await resolveStaleDiagnosisRuns();
-  if (staleResolvedCount > 0) {
-    logEvent("warn", "worker.stale_runs_resolved", {
-      count: staleResolvedCount,
+const STALE_CLEANUP_INTERVAL_MS = 60_000;
+
+async function runStaleCleanupSweep(): Promise<void> {
+  try {
+    const staleResolvedCount = await resolveStaleDiagnosisRuns();
+    if (staleResolvedCount > 0) {
+      logEvent("warn", "worker.stale_runs_resolved", {
+        count: staleResolvedCount,
+      });
+    }
+  } catch (error) {
+    logEvent("error", "worker.stale_cleanup_failed", {
+      error: error instanceof Error ? error.message : String(error),
     });
   }
+}
+
+async function main(): Promise<void> {
+  const startedAtMs = Date.now();
+  await connectMongo();
+  await runStaleCleanupSweep();
   const redisClient = createRedisClient();
+
+  const staleCleanupTimer = setInterval(() => {
+    void runStaleCleanupSweep();
+  }, STALE_CLEANUP_INTERVAL_MS);
+  staleCleanupTimer.unref();
 
   const tokenCache: InstallationTokenCache = {
     get: (key) => redisClient.get(key),
@@ -55,10 +74,22 @@ async function main(): Promise<void> {
   });
 
   worker.on("failed", (job, error) => {
-    logEvent("error", "worker.job_failed_event", {
-      jobId: job?.id,
-      error: error.message,
-    });
+    const maxAttempts = job?.opts?.attempts ?? 1;
+    const attemptsMade = job?.attemptsMade ?? 0;
+    const exhausted = attemptsMade >= maxAttempts;
+
+    logEvent(
+      "error",
+      exhausted ? "worker.job_permanently_failed" : "worker.job_failed_event",
+      {
+        jobId: job?.id,
+        runId: job?.data?.workflowRunId,
+        repoFullName: job?.data?.repoFullName,
+        attemptsMade,
+        maxAttempts,
+        failedReason: error.message,
+      },
+    );
   });
 
   worker.on("error", (error) => {
@@ -67,10 +98,29 @@ async function main(): Promise<void> {
     });
   });
 
+  // Render free Web Service requires an open HTTP port for health checks even on worker processes.
   const port = Number(process.env.PORT) || 4001;
-  const healthServer = http.createServer((_req, res) => {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ status: "ok", service: "ci-healer-worker" }));
+  const healthServer = http.createServer(async (req, res) => {
+    const pathname = (req.url ?? "/").split("?")[0];
+    if (req.method === "GET" && pathname === "/health") {
+      const redis = await getRedisHealth(redisClient);
+      const healthy = redis.ok;
+      res.writeHead(healthy ? 200 : 503, {
+        "Content-Type": "application/json",
+      });
+      res.end(
+        JSON.stringify({
+          status: healthy ? "ok" : "degraded",
+          service: "ci-healer-worker",
+          uptimeSeconds: Math.floor((Date.now() - startedAtMs) / 1000),
+          checks: { redis },
+        }),
+      );
+      return;
+    }
+
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "Not found" }));
   });
 
   healthServer.listen(port, () => {
@@ -79,6 +129,7 @@ async function main(): Promise<void> {
 
   const shutdown = async (signal: string): Promise<void> => {
     logEvent("info", "worker.shutting_down", { signal });
+    clearInterval(staleCleanupTimer);
     healthServer.close();
     await worker.close();
     await redisClient.quit();

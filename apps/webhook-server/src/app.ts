@@ -2,6 +2,7 @@ import cors from "cors";
 import express, { type Express, type Request, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import helmet from "helmet";
+import { RedisStore, type RedisReply } from "rate-limit-redis";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { createRequireAuthMiddleware } from "./middleware/requireAuth.js";
 import { createAuthRouter } from "./routes/auth.routes.js";
@@ -36,11 +37,22 @@ export function createApp(deps: WebhookAppDependencies): Express {
     }),
   );
 
+  const makeRateLimitStore = (prefix: string) =>
+    deps.redisClient
+      ? new RedisStore({
+          prefix,
+          sendCommand: (...args: string[]) =>
+            deps.redisClient!.call(args[0]!, ...args.slice(1)) as Promise<RedisReply>,
+        })
+      : undefined;
+
   const authRateLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: deps.rateLimitConfig?.authMax ?? 60,
     standardHeaders: "draft-7",
     legacyHeaders: false,
+    passOnStoreError: true,
+    store: makeRateLimitStore("rl:auth:"),
     message: { error: "Too many authentication requests, try again later" },
   });
 
@@ -49,6 +61,8 @@ export function createApp(deps: WebhookAppDependencies): Express {
     limit: deps.rateLimitConfig?.webhookMax ?? 300,
     standardHeaders: "draft-7",
     legacyHeaders: false,
+    passOnStoreError: true,
+    store: makeRateLimitStore("rl:webhook:"),
     message: { error: "Webhook rate limit exceeded" },
   });
 

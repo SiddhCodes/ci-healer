@@ -1,4 +1,5 @@
 import {
+  Installation,
   connectMongo,
   createRedisClient,
   disconnectMongo,
@@ -12,6 +13,10 @@ import {
 } from "@ci-healer/shared";
 import { Queue } from "bullmq";
 import { createApp } from "./app.js";
+import {
+  createMongoJwtAuthResolver,
+  createRedisInstallationIdsCache,
+} from "./middleware/requireAuth.js";
 import { createMongoAuthStore } from "./services/authStore.js";
 import { createRedisEventStreamBroker } from "./services/eventsBroker.js";
 import { createGitHubOAuthClient } from "./services/githubOAuth.js";
@@ -37,13 +42,43 @@ async function main(): Promise<void> {
 
   const queue = new Queue<CiDiagnosisJob>(CI_DIAGNOSIS_QUEUE_NAME, {
     connection: redisClient,
+    defaultJobOptions: {
+      attempts: 3,
+      backoff: {
+        type: "exponential",
+        delay: 2000,
+      },
+      removeOnComplete: {
+        count: 200,
+        age: 24 * 3600,
+      },
+      removeOnFail: {
+        count: 500,
+        age: 7 * 24 * 3600,
+      },
+    },
   });
 
   const eventsBroker = createRedisEventStreamBroker(redisClient);
+  const installationIdsCache = createRedisInstallationIdsCache(redisClient);
 
   const app = createApp({
     webhookSecret,
     queue,
+    redisClient,
+    authResolver: createMongoJwtAuthResolver({ installationIdsCache }),
+    onInstallationUpdated: async (installationId, ownerGithubId) => {
+      if (ownerGithubId) {
+        await installationIdsCache.invalidate(ownerGithubId);
+        return;
+      }
+      const inst = await Installation.findOne({ installationId })
+        .select("ownerGithubId")
+        .lean();
+      if (inst?.ownerGithubId) {
+        await installationIdsCache.invalidate(inst.ownerGithubId);
+      }
+    },
     checkRedisHealth: () => getRedisHealth(redisClient),
     checkMongoHealth: getMongoHealth,
     acquireShaDedup: async (repoFullName: string, headSha: string) => {

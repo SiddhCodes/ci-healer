@@ -7,6 +7,7 @@ import mongoose, { Schema, type HydratedDocument, type Model, type Types } from 
 
 export interface IDiagnosisReport {
   workflowRunRecordId: Types.ObjectId;
+  installationId?: number;
   workflowRunId: number;
   runAttempt: number;
   repoFullName: string;
@@ -48,6 +49,7 @@ const diagnosisReportSchema = new Schema<IDiagnosisReport>(
       required: true,
       index: true,
     },
+    installationId: { type: Number, index: true },
     workflowRunId: { type: Number, required: true },
     runAttempt: { type: Number, required: true },
     repoFullName: { type: String, required: true, index: true },
@@ -79,6 +81,11 @@ diagnosisReportSchema.index(
   { repoFullName: 1, workflowRunId: 1, runAttempt: 1 },
   { unique: true },
 );
+diagnosisReportSchema.index({
+  installationId: 1,
+  failureCategory: 1,
+  createdAt: -1,
+});
 
 export const DiagnosisReport: Model<IDiagnosisReport> =
   (mongoose.models.DiagnosisReport as Model<IDiagnosisReport> | undefined) ??

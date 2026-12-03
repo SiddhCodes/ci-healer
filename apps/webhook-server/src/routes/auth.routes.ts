@@ -20,7 +20,7 @@ const ByokPayloadSchema = z.object({
 export function createAuthRouter(
   deps: Pick<
     WebhookAppDependencies,
-    "authStore" | "githubOAuth" | "validateGeminiKey"
+    "authStore" | "githubOAuth" | "validateGeminiKey" | "onInstallationUpdated"
   >,
   requireAuth: RequestHandler,
   options: { frontendUrl: string; isProd: boolean },
@@ -140,6 +140,7 @@ export function createAuthRouter(
           new Set([...installationIds, ...syncedIds]),
         );
         if (syncedIds.length > 0) {
+          await deps.onInstallationUpdated?.(syncedIds[0]!, req.auth!.githubId);
           me =
             (await deps.authStore.getMe(req.auth!.userId, installationIds)) ??
             me;

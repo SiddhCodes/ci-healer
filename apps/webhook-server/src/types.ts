@@ -1,4 +1,4 @@
-import type { HealthCheckResult } from "@ci-healer/db";
+import type { HealthCheckResult, Redis } from "@ci-healer/db";
 import type { CiDiagnosisJob } from "@ci-healer/shared";
 import type { JobsOptions } from "bullmq";
 import type { AuthResolver } from "./middleware/requireAuth.js";
@@ -29,6 +29,11 @@ export interface WebhookAppDependencies {
   githubOAuth?: GitHubOAuthClient;
   validateGeminiKey?: (apiKey: string) => Promise<void>;
   eventsBroker?: EventStreamBroker;
+  redisClient?: Redis;
+  onInstallationUpdated?: (
+    installationId: number,
+    ownerGithubId?: string,
+  ) => Promise<void>;
   frontendUrl?: string;
   rateLimitConfig?: {
     authMax?: number;

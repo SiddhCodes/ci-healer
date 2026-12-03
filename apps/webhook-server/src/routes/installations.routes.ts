@@ -5,7 +5,10 @@ import type { WebhookAppDependencies } from "../types.js";
 export function createInstallationsRouter(
   deps: Pick<
     WebhookAppDependencies,
-    "installationStore" | "authStore" | "githubOAuth"
+    | "installationStore"
+    | "authStore"
+    | "githubOAuth"
+    | "onInstallationUpdated"
   >,
   requireAuth: RequestHandler,
 ): Router {
@@ -33,6 +36,9 @@ export function createInstallationsRouter(
           req.auth!.userId,
           deps.githubOAuth?.fetchInstallationsWithRepos ?? (async () => []),
         );
+        if (syncedIds.length > 0) {
+          await deps.onInstallationUpdated?.(syncedIds[0]!, req.auth!.githubId);
+        }
         installationIds = Array.from(
           new Set([...installationIds, ...syncedIds]),
         );

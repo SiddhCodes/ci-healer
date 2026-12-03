@@ -14,7 +14,12 @@ import {
   type GitHubOAuthClient,
 } from "./services/githubOAuth.js";
 import type { InstallationStore } from "./services/installationStore.js";
-import { SESSION_COOKIE_NAME, signAuthToken } from "./middleware/requireAuth.js";
+import {
+  SESSION_COOKIE_NAME,
+  createMongoJwtAuthResolver,
+  signAuthToken,
+  type InstallationIdsCache,
+} from "./middleware/requireAuth.js";
 import type { RunsStore } from "./services/runsStore.js";
 
 const WEBHOOK_SECRET = "test-webhook-secret-12345";
@@ -127,6 +132,14 @@ describe("POST /api/webhooks/github", () => {
           type: "exponential",
           delay: 2000,
         },
+        removeOnComplete: {
+          count: 200,
+          age: 24 * 3600,
+        },
+        removeOnFail: {
+          count: 500,
+          age: 7 * 24 * 3600,
+        },
       },
     );
   });
@@ -238,6 +251,26 @@ describe("POST /api/webhooks/github", () => {
 
     expect(reposRes.status).toBe(200);
     expect(handleInstallationReposEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns 400 instead of 500 when workflow_run job payload fails CiDiagnosisJobSchema", async () => {
+    const { app, addMock } = createTestContext();
+    const badJobPayload = buildWorkflowRunPayload();
+    // Empty head_branch is allowed, but empty repo name triggers CiDiagnosisJobSchema failure after WebhookWorkflowRunSchema if bypassed;
+    // here whitespace/invalid html_url fails schema validation cleanly with 400.
+    badJobPayload.workflow_run.html_url = "not-a-valid-url";
+    const rawBody = JSON.stringify(badJobPayload);
+    const signature = await sign(WEBHOOK_SECRET, rawBody);
+
+    const response = await request(app)
+      .post("/api/webhooks/github")
+      .set("Content-Type", "application/json")
+      .set("X-GitHub-Event", "workflow_run")
+      .set("X-Hub-Signature-256", signature)
+      .send(rawBody);
+
+    expect(response.status).toBe(400);
+    expect(addMock).not.toHaveBeenCalled();
   });
 
   it("rejects requests with an invalid HMAC signature with 401", async () => {
@@ -470,7 +503,7 @@ describe("Tenant Protected REST APIs", () => {
       const { app } = createTestContext({ runsStore, installationStore });
 
       const runsRes = await request(app)
-        .get("/api/runs?repoFullName=acme/ci-healer&failureCategory=type_error&status=pr_opened&page=2&limit=10")
+        .get("/api/runs?repoFullName=acme/ci-healer&failureCategory=type_error&status=pr_opened&search=return%20type&page=2&limit=10")
         .set("Authorization", `Bearer ${token}`);
       expect(runsRes.status).toBe(200);
       expect(listRuns).toHaveBeenCalledWith({
@@ -478,6 +511,7 @@ describe("Tenant Protected REST APIs", () => {
         repoFullName: "acme/ci-healer",
         failureCategory: "type_error",
         status: "pr_opened",
+        search: "return type",
         page: 2,
         limit: 10,
       });
@@ -947,6 +981,160 @@ describe("GitHub Installation Auto-Sync", () => {
     } finally {
       if (prevJwtSecret === undefined) delete process.env.JWT_SECRET;
       else process.env.JWT_SECRET = prevJwtSecret;
+    }
+  });
+
+  it("caches resolved installationIds in Redis via createMongoJwtAuthResolver to avoid per-request DB lookups", async () => {
+    const cacheMap = new Map<string, number[]>();
+    const installationIdsCache: InstallationIdsCache = {
+      get: vi.fn(async (githubId) => cacheMap.get(githubId) ?? null),
+      set: vi.fn(async (githubId, ids) => {
+        cacheMap.set(githubId, ids);
+      }),
+      invalidate: vi.fn(async (githubId) => {
+        cacheMap.delete(githubId);
+      }),
+    };
+
+    cacheMap.set("777", [55501]);
+    const resolver = createMongoJwtAuthResolver({
+      secret: JWT_SECRET,
+      installationIdsCache,
+    });
+    const token = signAuthToken(
+      { userId: "user-777", githubId: "777", username: "SiddhCodes" },
+      JWT_SECRET,
+    );
+
+    const { app } = createTestContext({
+      authResolver: resolver,
+      runsStore: {
+        listRuns: vi.fn().mockResolvedValue({
+          runs: [],
+          pagination: { page: 1, limit: 20, total: 0, totalPages: 0 },
+          stats: {
+            totalRunsAnalyzed: 0,
+            meanLatencyMs: 0,
+            autoFixPrsOpened: 0,
+            topFailureCategory: null,
+            failureCategoryBreakdown: [],
+          },
+        }),
+        getRunById: vi.fn(),
+        getStats: vi.fn(),
+      },
+    });
+
+    const res = await request(app)
+      .get("/api/runs")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(installationIdsCache.get).toHaveBeenCalledWith("777");
+  });
+
+  it("paginates /user/installations and installation repositories across GitHub Link rel=next headers", async () => {
+    const prevAppId = process.env.GITHUB_APP_ID;
+    process.env.GITHUB_APP_ID = "6022092";
+    const originalFetch = globalThis.fetch;
+
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith("/user")) {
+        return new Response(
+          JSON.stringify({
+            id: 777,
+            login: "SiddhCodes",
+            email: null,
+            avatar_url: "https://avatars.githubusercontent.com/u/777",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "https://api.github.com/user/installations?per_page=100") {
+        return new Response(
+          JSON.stringify({
+            installations: [
+              {
+                id: 55501,
+                app_id: 6022092,
+                account: { id: 777, login: "SiddhCodes", type: "User" },
+                repository_selection: "selected",
+              },
+            ],
+          }),
+          {
+            status: 200,
+            headers: {
+              Link: '<https://api.github.com/user/installations?per_page=100&page=2>; rel="next"',
+            },
+          },
+        );
+      }
+      if (url === "https://api.github.com/user/installations?per_page=100&page=2") {
+        return new Response(
+          JSON.stringify({
+            installations: [
+              {
+                id: 55502,
+                app_id: 6022092,
+                account: { id: 888, login: "acme-org", type: "Organization" },
+                repository_selection: "all",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "https://api.github.com/user/installations/55501/repositories?per_page=100") {
+        return new Response(
+          JSON.stringify({
+            repositories: [{ id: 1, full_name: "SiddhCodes/repo-1", private: false }],
+          }),
+          {
+            status: 200,
+            headers: {
+              Link: '<https://api.github.com/user/installations/55501/repositories?per_page=100&page=2>; rel="next"',
+            },
+          },
+        );
+      }
+      if (url === "https://api.github.com/user/installations/55501/repositories?per_page=100&page=2") {
+        return new Response(
+          JSON.stringify({
+            repositories: [{ id: 2, full_name: "SiddhCodes/repo-2", private: true }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "https://api.github.com/user/installations/55502/repositories?per_page=100") {
+        return new Response(
+          JSON.stringify({
+            repositories: [{ id: 3, full_name: "acme-org/repo-3", private: true }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    globalThis.fetch = mockFetch as typeof fetch;
+
+    try {
+      const client = createGitHubOAuthClient();
+      const result = await client.fetchUserAndInstallations("gho_token");
+      expect(result.installations).toHaveLength(2);
+      expect(result.installations[0]?.repositories).toEqual([
+        { id: 1, full_name: "SiddhCodes/repo-1", private: false },
+        { id: 2, full_name: "SiddhCodes/repo-2", private: true },
+      ]);
+      expect(result.installations[1]?.repositories).toEqual([
+        { id: 3, full_name: "acme-org/repo-3", private: true },
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (prevAppId === undefined) delete process.env.GITHUB_APP_ID;
+      else process.env.GITHUB_APP_ID = prevAppId;
     }
   });
 });

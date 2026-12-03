@@ -13,7 +13,11 @@ import type { WebhookAppDependencies } from "../types.js";
 export function createWebhooksRouter(
   deps: Pick<
     WebhookAppDependencies,
-    "webhookSecret" | "queue" | "acquireShaDedup" | "installationStore"
+    | "webhookSecret"
+    | "queue"
+    | "acquireShaDedup"
+    | "installationStore"
+    | "onInstallationUpdated"
   >,
   webhookRateLimiter: RequestHandler,
 ): Router {
@@ -66,6 +70,12 @@ export function createWebhooksRouter(
             parsedInstallation,
           );
         }
+        await deps.onInstallationUpdated?.(
+          parsedInstallation.installation.id,
+          parsedInstallation.installation.account.id !== undefined
+            ? String(parsedInstallation.installation.account.id)
+            : undefined,
+        );
 
         res.status(200).json({
           status: "synced",
@@ -90,6 +100,7 @@ export function createWebhooksRouter(
             parsedRepos,
           );
         }
+        await deps.onInstallationUpdated?.(parsedRepos.installation.id);
 
         res.status(200).json({
           status: "synced",
@@ -148,19 +159,25 @@ export function createWebhooksRouter(
         return;
       }
 
-      const jobData = CiDiagnosisJobSchema.parse({
-        installationId: payload.installation.id,
-        repoOwner: payload.repository.owner.login,
-        repoName: payload.repository.name,
-        repoFullName: payload.repository.full_name,
-        workflowRunId: payload.workflow_run.id,
-        workflowName: payload.workflow_run.name ?? "CI",
-        runAttempt: payload.workflow_run.run_attempt,
-        headSha: payload.workflow_run.head_sha,
-        headBranch: payload.workflow_run.head_branch ?? "",
-        prNumber: payload.workflow_run.pull_requests[0]?.number ?? null,
-        htmlUrl: payload.workflow_run.html_url,
-      });
+      const jobData = parseWithSchema(
+        CiDiagnosisJobSchema,
+        {
+          installationId: payload.installation.id,
+          repoOwner: payload.repository.owner.login,
+          repoName: payload.repository.name,
+          repoFullName: payload.repository.full_name,
+          workflowRunId: payload.workflow_run.id,
+          workflowName: payload.workflow_run.name ?? "CI",
+          runAttempt: payload.workflow_run.run_attempt,
+          headSha: payload.workflow_run.head_sha,
+          headBranch: payload.workflow_run.head_branch ?? "",
+          prNumber: payload.workflow_run.pull_requests[0]?.number ?? null,
+          htmlUrl: payload.workflow_run.html_url,
+        },
+        res,
+        "Invalid workflow_run job payload",
+      );
+      if (!jobData) return;
 
       // Redis SHA deduplication (10-minute TTL) to collapse parallel matrix failures.
       if (deps.acquireShaDedup) {
@@ -185,6 +202,14 @@ export function createWebhooksRouter(
         backoff: {
           type: "exponential",
           delay: 2000,
+        },
+        removeOnComplete: {
+          count: 200,
+          age: 24 * 3600,
+        },
+        removeOnFail: {
+          count: 500,
+          age: 7 * 24 * 3600,
         },
       });
 

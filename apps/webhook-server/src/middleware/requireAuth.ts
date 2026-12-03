@@ -1,4 +1,4 @@
-import { Installation } from "@ci-healer/db";
+import { Installation, type Redis } from "@ci-healer/db";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 
@@ -164,14 +164,77 @@ function extractSessionToken(req: Request): string | null {
   return null;
 }
 
-export function createMongoJwtAuthResolver(secret?: string): AuthResolver {
+export const AUTH_INSTALLATION_CACHE_TTL_SECONDS = 60;
+
+export interface InstallationIdsCache {
+  get(githubId: string): Promise<number[] | null>;
+  set(
+    githubId: string,
+    installationIds: number[],
+    ttlSeconds?: number,
+  ): Promise<void>;
+  invalidate(githubId: string): Promise<void>;
+}
+
+export function getAuthInstallationCacheKey(githubId: string): string {
+  return `auth:inst_ids:${githubId}`;
+}
+
+export function createRedisInstallationIdsCache(
+  redisClient: Redis,
+): InstallationIdsCache {
+  return {
+    async get(githubId: string): Promise<number[] | null> {
+      try {
+        const raw = await redisClient.get(
+          getAuthInstallationCacheKey(githubId),
+        );
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed)
+          ? parsed.filter((n): n is number => typeof n === "number")
+          : null;
+      } catch {
+        return null;
+      }
+    },
+    async set(
+      githubId: string,
+      installationIds: number[],
+      ttlSeconds: number = AUTH_INSTALLATION_CACHE_TTL_SECONDS,
+    ): Promise<void> {
+      try {
+        await redisClient.set(
+          getAuthInstallationCacheKey(githubId),
+          JSON.stringify(installationIds),
+          "EX",
+          ttlSeconds,
+        );
+      } catch {
+        // Ignore Redis write errors; Mongo fallback remains authoritative.
+      }
+    },
+    async invalidate(githubId: string): Promise<void> {
+      try {
+        await redisClient.del(getAuthInstallationCacheKey(githubId));
+      } catch {
+        // Ignore Redis errors on invalidation.
+      }
+    },
+  };
+}
+
+export function createMongoJwtAuthResolver(options?: {
+  secret?: string;
+  installationIdsCache?: InstallationIdsCache;
+}): AuthResolver {
   return async (req: Request): Promise<AuthenticatedUser | null> => {
     const token = extractSessionToken(req);
     if (!token) {
       return null;
     }
 
-    const payload = verifyAuthToken(token, secret);
+    const payload = verifyAuthToken(token, options?.secret);
     if (!payload || !payload.sub || !payload.githubId || !payload.username) {
       return null;
     }
@@ -185,6 +248,18 @@ export function createMongoJwtAuthResolver(secret?: string): AuthResolver {
       };
     }
 
+    if (options?.installationIdsCache) {
+      const cached = await options.installationIdsCache.get(payload.githubId);
+      if (cached !== null) {
+        return {
+          userId: payload.sub,
+          githubId: payload.githubId,
+          username: payload.username,
+          installationIds: cached,
+        };
+      }
+    }
+
     const installations = await Installation.find({
       $or: [
         { ownerGithubId: payload.githubId },
@@ -195,11 +270,16 @@ export function createMongoJwtAuthResolver(secret?: string): AuthResolver {
       .select("installationId")
       .lean();
 
+    const installationIds = installations.map((inst) => inst.installationId);
+    if (options?.installationIdsCache) {
+      await options.installationIdsCache.set(payload.githubId, installationIds);
+    }
+
     return {
       userId: payload.sub,
       githubId: payload.githubId,
       username: payload.username,
-      installationIds: installations.map((inst) => inst.installationId),
+      installationIds,
     };
   };
 }

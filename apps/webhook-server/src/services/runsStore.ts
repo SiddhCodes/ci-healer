@@ -1,7 +1,6 @@
 import {
   DiagnosisReport,
   WorkflowRunRecord,
-  resolveStaleDiagnosisRuns,
 } from "@ci-healer/db";
 import type {
   DashboardStatsDto,
@@ -17,6 +16,7 @@ export interface ListRunsFilter {
   repoFullName?: string;
   failureCategory?: FailureCategory;
   status?: string;
+  search?: string;
   page?: number;
   limit?: number;
 }
@@ -136,17 +136,17 @@ export function createMongoRunsStore(): RunsStore {
         };
       }
 
-      await resolveStaleDiagnosisRuns({
-        installationIds: filter.installationIds,
-      });
-
       const stats = await computeAggregatedStats(filter.installationIds);
 
       let matchingRecordIds: mongoose.Types.ObjectId[] | undefined;
       if (filter.failureCategory) {
-        const reports = await DiagnosisReport.find({
-          failureCategory: filter.failureCategory,
-        })
+        const reportFilter: Record<string, unknown> = {};
+        if (filter.installationIds) {
+          reportFilter.installationId = { $in: filter.installationIds };
+        }
+        reportFilter.failureCategory = filter.failureCategory;
+
+        const reports = await DiagnosisReport.find(reportFilter)
           .select("workflowRunRecordId")
           .lean();
         matchingRecordIds = reports.map((r) => r.workflowRunRecordId);
@@ -169,10 +169,39 @@ export function createMongoRunsStore(): RunsStore {
         query.repoFullName = filter.repoFullName;
       }
       if (filter.status) {
-        query.status = filter.status;
+        query.status =
+          filter.status === "running"
+            ? { $in: ["queued", "processing"] }
+            : filter.status;
       }
       if (matchingRecordIds) {
         query._id = { $in: matchingRecordIds };
+      }
+
+      if (filter.search) {
+        const escaped = filter.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const searchRegex = new RegExp(escaped, "i");
+        const reportSearchFilter: Record<string, unknown> = {};
+        if (filter.installationIds) {
+          reportSearchFilter.installationId = { $in: filter.installationIds };
+        }
+        reportSearchFilter.rootCauseTitle = searchRegex;
+
+        const matchingTitleReports = await DiagnosisReport.find(reportSearchFilter)
+          .select("workflowRunRecordId")
+          .lean();
+        const titleMatchedIds = matchingTitleReports.map(
+          (r) => r.workflowRunRecordId,
+        );
+
+        query.$or = [
+          { repoFullName: searchRegex },
+          { workflowName: searchRegex },
+          { headBranch: searchRegex },
+          ...(titleMatchedIds.length > 0
+            ? [{ _id: { $in: titleMatchedIds } }]
+            : []),
+        ];
       }
 
       const [total, records] = await Promise.all([

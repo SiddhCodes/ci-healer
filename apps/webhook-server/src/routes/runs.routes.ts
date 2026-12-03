@@ -42,6 +42,8 @@ export function createRunsRouter(
         typeof req.query.repoFullName === "string"
           ? req.query.repoFullName
           : undefined;
+      const rawSearch =
+        typeof req.query.search === "string" ? req.query.search.trim() : "";
       const rawPage =
         typeof req.query.page === "string"
           ? Number.parseInt(req.query.page, 10)
@@ -66,6 +68,7 @@ export function createRunsRouter(
         repoFullName: rawRepo && rawRepo !== "all" ? rawRepo : undefined,
         failureCategory,
         status: rawStatus && rawStatus !== "all" ? rawStatus : undefined,
+        search: rawSearch || undefined,
         page: rawPage && Number.isFinite(rawPage) ? rawPage : undefined,
         limit: rawLimit && Number.isFinite(rawLimit) ? rawLimit : undefined,
       });

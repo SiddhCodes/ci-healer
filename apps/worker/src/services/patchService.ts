@@ -151,6 +151,7 @@ export async function publishDiagnosisAndFix(params: {
     {
       $set: {
         workflowRunRecordId: runRecordId,
+        installationId: jobData.installationId,
         failureCategory: aiResult.diagnosis.failureCategory,
         rootCauseTitle: aiResult.diagnosis.rootCauseTitle,
         rootCauseExplanation: aiResult.diagnosis.rootCauseExplanation,
