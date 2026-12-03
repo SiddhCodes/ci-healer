@@ -96,6 +96,12 @@ Open the dashboard at [http://localhost:3001](http://localhost:3001).
 - **Frontend (`apps/dashboard`)**: Deploy to Vercel using `apps/dashboard/vercel.json` (SPA fallback rewrite to `/index.html`) with `VITE_API_URL` and `VITE_GITHUB_APP_SLUG` set.
 - **Backend & Worker (`apps/webhook-server` + `apps/worker`)**: Deploy via `render.yaml` using `Dockerfile.webhook` (`/health` check) and `Dockerfile.worker`, connected to **MongoDB Atlas** and **Redis/Valkey**.
 
+## Architecture & Design Notes
+
+- **Billing / Plan Tiers:** Plan-level quota enforcement (`free`: 20/month, `pro`: 500/month, `byok`: unlimited) is implemented in the backend (`PLAN_MONTHLY_QUOTAS` in `packages/db/src/models/user.ts` and `apps/worker/src/services/quota.ts`), while `"pro"` plan assignment is currently manual (no Stripe billing/webhook integration yet).
+- **SSE Authentication (`EventSource`):** Live status streaming (`GET /api/events/stream`) relies on `HttpOnly` session cookies (`ci_healer_session` with `EventSource(..., { withCredentials: true })`) because the browser `EventSource` API does not natively support custom `Authorization` headers.
+- **Worker Health Server:** `apps/worker` exposes a lightweight HTTP `GET /health` endpoint on `PORT || 4001` reporting worker uptime and Redis health so Render Web Service deployments satisfy port-binding health checks.
+
 ## Verification Commands
 
 ```bash
