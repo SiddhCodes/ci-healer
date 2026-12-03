@@ -68,7 +68,7 @@ describe("applyUniquePatch", () => {
 });
 
 describe("createFixPr", () => {
-  it("creates branch, commits patched file, opens draft:true PR, and updates original PR comment", async () => {
+  it("creates atomic tree + commit, creates branch ref, opens draft:true PR, and updates original PR comment", async () => {
     const fileContent = [
       "export function add(a: number, b: number): number {",
       "  return 'bad';",
@@ -82,8 +82,21 @@ describe("createFixPr", () => {
         content: Buffer.from(fileContent, "utf8").toString("base64"),
       },
     });
+    const getRef = vi.fn().mockResolvedValue({
+      data: { object: { sha: "base-commit-sha" } },
+    });
+    const getCommit = vi.fn().mockResolvedValue({
+      data: { tree: { sha: "base-tree-sha" } },
+    });
+    const createTree = vi.fn().mockResolvedValue({
+      data: { sha: "new-tree-sha" },
+    });
+    const createCommit = vi.fn().mockResolvedValue({
+      data: { sha: "new-commit-sha" },
+    });
     const createRef = vi.fn().mockResolvedValue({ data: {} });
-    const createOrUpdateFileContents = vi.fn().mockResolvedValue({ data: {} });
+    const updateRef = vi.fn();
+    const listPulls = vi.fn().mockResolvedValue({ data: [] });
     const createPull = vi.fn().mockResolvedValue({
       data: {
         number: 108,
@@ -93,9 +106,9 @@ describe("createFixPr", () => {
     const updateComment = vi.fn().mockResolvedValue({ data: {} });
 
     const mockOctokit = {
-      repos: { getContent, createOrUpdateFileContents },
-      git: { createRef },
-      pulls: { create: createPull },
+      repos: { getContent },
+      git: { getRef, getCommit, createTree, createCommit, createRef, updateRef },
+      pulls: { list: listPulls, create: createPull },
       issues: { updateComment, listComments: vi.fn() },
     } as unknown as Octokit;
 
@@ -128,25 +141,47 @@ describe("createFixPr", () => {
       ref: "feat/math",
     });
 
+    expect(getRef).toHaveBeenCalledWith({
+      owner: "acme",
+      repo: "ci-healer",
+      ref: "heads/feat/math",
+    });
+
+    expect(getCommit).toHaveBeenCalledWith({
+      owner: "acme",
+      repo: "ci-healer",
+      commit_sha: "base-commit-sha",
+    });
+
+    expect(createTree).toHaveBeenCalledWith({
+      owner: "acme",
+      repo: "ci-healer",
+      base_tree: "base-tree-sha",
+      tree: [
+        {
+          path: "src/math.ts",
+          mode: "100644",
+          type: "blob",
+          content: "export function add(a: number, b: number): number {\n  return a + b;\n}",
+        },
+      ],
+    });
+
+    expect(createCommit).toHaveBeenCalledWith({
+      owner: "acme",
+      repo: "ci-healer",
+      message: "fix(ci): Fix return type in add()",
+      tree: "new-tree-sha",
+      parents: ["base-commit-sha"],
+    });
+
     expect(createRef).toHaveBeenCalledWith({
       owner: "acme",
       repo: "ci-healer",
       ref: "refs/heads/ci-healer/fix-555666-attempt-2",
-      sha: "deadbeef1234",
+      sha: "new-commit-sha",
     });
-
-    expect(createOrUpdateFileContents).toHaveBeenCalledWith({
-      owner: "acme",
-      repo: "ci-healer",
-      path: "src/math.ts",
-      message: "fix(ci): Fix return type in add()",
-      content: Buffer.from(
-        "export function add(a: number, b: number): number {\n  return a + b;\n}",
-        "utf8",
-      ).toString("base64"),
-      sha: "blob-sha-1",
-      branch: "ci-healer/fix-555666-attempt-2",
-    });
+    expect(updateRef).not.toHaveBeenCalled();
 
     expect(createPull).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -169,6 +204,178 @@ describe("createFixPr", () => {
     );
   });
 
+  it("commits multiple patched files in a single atomic tree and commit", async () => {
+    const getContent = vi
+      .fn()
+      .mockResolvedValueOnce({
+        data: {
+          type: "file",
+          content: Buffer.from("export const a: number = 'bad';", "utf8").toString("base64"),
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          type: "file",
+          content: Buffer.from("export const b: string = 123;", "utf8").toString("base64"),
+        },
+      });
+    const getRef = vi.fn().mockResolvedValue({
+      data: { object: { sha: "base-sha" } },
+    });
+    const getCommit = vi.fn().mockResolvedValue({
+      data: { tree: { sha: "base-tree" } },
+    });
+    const createTree = vi.fn().mockResolvedValue({
+      data: { sha: "atomic-tree-sha" },
+    });
+    const createCommit = vi.fn().mockResolvedValue({
+      data: { sha: "atomic-commit-sha" },
+    });
+    const createRef = vi.fn().mockResolvedValue({ data: {} });
+    const listPulls = vi.fn().mockResolvedValue({ data: [] });
+    const createPull = vi.fn().mockResolvedValue({
+      data: { number: 201, html_url: "https://github.com/acme/ci-healer/pull/201" },
+    });
+
+    const mockOctokit = {
+      repos: { getContent },
+      git: { getRef, getCommit, createTree, createCommit, createRef, updateRef: vi.fn() },
+      pulls: { list: listPulls, create: createPull },
+      issues: { updateComment: vi.fn(), listComments: vi.fn() },
+    } as unknown as Octokit;
+
+    const result = await createFixPr(mockOctokit, {
+      owner: "acme",
+      repo: "ci-healer",
+      workflowRunId: 777,
+      runAttempt: 1,
+      workflowName: "CI",
+      htmlUrl: "https://github.com/acme/ci-healer/actions/runs/777",
+      headSha: "abc123",
+      headBranch: "main",
+      prNumber: null,
+      diagnosis: buildDiagnosis({
+        patches: [
+          {
+            filePath: "src/a.ts",
+            originalSnippet: "'bad'",
+            replacementSnippet: "42",
+            rationale: "Fix number",
+          },
+          {
+            filePath: "src/b.ts",
+            originalSnippet: "123",
+            replacementSnippet: "'ok'",
+            rationale: "Fix string",
+          },
+        ],
+      }),
+      sanitizedJobs: sampleSanitizedJobs,
+    });
+
+    expect(result).toEqual({
+      created: true,
+      branchName: "ci-healer/fix-777-attempt-1",
+      prNumber: 201,
+      prUrl: "https://github.com/acme/ci-healer/pull/201",
+    });
+    expect(createTree).toHaveBeenCalledTimes(1);
+    expect(createTree).toHaveBeenCalledWith({
+      owner: "acme",
+      repo: "ci-healer",
+      base_tree: "base-tree",
+      tree: [
+        {
+          path: "src/a.ts",
+          mode: "100644",
+          type: "blob",
+          content: "export const a: number = 42;",
+        },
+        {
+          path: "src/b.ts",
+          mode: "100644",
+          type: "blob",
+          content: "export const b: string = 'ok';",
+        },
+      ],
+    });
+    expect(createCommit).toHaveBeenCalledTimes(1);
+    expect(createRef).toHaveBeenCalledWith({
+      owner: "acme",
+      repo: "ci-healer",
+      ref: "refs/heads/ci-healer/fix-777-attempt-1",
+      sha: "atomic-commit-sha",
+    });
+  });
+
+  it("resets orphaned branch via updateRef(force: true) when createRef returns 422 Reference already exists", async () => {
+    const getContent = vi.fn().mockResolvedValue({
+      data: {
+        type: "file",
+        content: Buffer.from("export function add(a: number, b: number): number {\n  return 'bad';\n}", "utf8").toString("base64"),
+      },
+    });
+    const getRef = vi.fn().mockResolvedValue({
+      data: { object: { sha: "base-sha" } },
+    });
+    const getCommit = vi.fn().mockResolvedValue({
+      data: { tree: { sha: "base-tree" } },
+    });
+    const createTree = vi.fn().mockResolvedValue({
+      data: { sha: "retry-tree-sha" },
+    });
+    const createCommit = vi.fn().mockResolvedValue({
+      data: { sha: "retry-commit-sha" },
+    });
+    const refExistsError = Object.assign(new Error("Reference already exists"), {
+      status: 422,
+    });
+    const createRef = vi.fn().mockRejectedValue(refExistsError);
+    const updateRef = vi.fn().mockResolvedValue({ data: {} });
+    const listPulls = vi.fn().mockResolvedValue({ data: [] });
+    const createPull = vi.fn().mockResolvedValue({
+      data: { number: 305, html_url: "https://github.com/acme/ci-healer/pull/305" },
+    });
+
+    const mockOctokit = {
+      repos: { getContent },
+      git: { getRef, getCommit, createTree, createCommit, createRef, updateRef },
+      pulls: { list: listPulls, create: createPull },
+      issues: { updateComment: vi.fn(), listComments: vi.fn() },
+    } as unknown as Octokit;
+
+    const result = await createFixPr(mockOctokit, {
+      owner: "acme",
+      repo: "ci-healer",
+      workflowRunId: 888,
+      runAttempt: 1,
+      workflowName: "CI",
+      htmlUrl: "https://github.com/acme/ci-healer/actions/runs/888",
+      headSha: "deadbeef",
+      headBranch: "feat/retry",
+      prNumber: null,
+      diagnosis: buildDiagnosis(),
+      sanitizedJobs: sampleSanitizedJobs,
+    });
+
+    expect(result).toEqual({
+      created: true,
+      branchName: "ci-healer/fix-888-attempt-1",
+      prNumber: 305,
+      prUrl: "https://github.com/acme/ci-healer/pull/305",
+    });
+    expect(createRef).toHaveBeenCalledTimes(1);
+    expect(updateRef).toHaveBeenCalledWith({
+      owner: "acme",
+      repo: "ci-healer",
+      ref: "heads/ci-healer/fix-888-attempt-1",
+      sha: "retry-commit-sha",
+      force: true,
+    });
+    expect(listPulls).toHaveBeenCalledTimes(2);
+    expect(createPull).toHaveBeenCalledTimes(1);
+  });
+
   it("aborts safely without creating branch or PR when snippet match is ambiguous", async () => {
     const ambiguousContent = [
       "export const a = () => 'bad';",
@@ -183,13 +390,13 @@ describe("createFixPr", () => {
       },
     });
     const createRef = vi.fn();
-    const createOrUpdateFileContents = vi.fn();
+    const createCommit = vi.fn();
     const createPull = vi.fn();
     const warn = vi.fn();
 
     const mockOctokit = {
-      repos: { getContent, createOrUpdateFileContents },
-      git: { createRef },
+      repos: { getContent },
+      git: { createRef, createCommit },
       pulls: { create: createPull },
     } as unknown as Octokit;
 
@@ -223,7 +430,7 @@ describe("createFixPr", () => {
     }
     expect(warn).toHaveBeenCalledTimes(1);
     expect(createRef).not.toHaveBeenCalled();
-    expect(createOrUpdateFileContents).not.toHaveBeenCalled();
+    expect(createCommit).not.toHaveBeenCalled();
     expect(createPull).not.toHaveBeenCalled();
   });
 

@@ -41,7 +41,6 @@ export type CreateFixPrResult =
 
 interface PreparedFilePatch {
   filePath: string;
-  sha: string;
   updatedContent: string;
   rationales: string[];
 }
@@ -250,9 +249,7 @@ async function preparePatchedFiles(params: {
       !("type" in data) ||
       data.type !== "file" ||
       !("content" in data) ||
-      typeof data.content !== "string" ||
-      !("sha" in data) ||
-      typeof data.sha !== "string"
+      typeof data.content !== "string"
     ) {
       const reason = `Target path ${filePath} is not a readable file`;
       params.warn("createFixPr.abort_invalid_file", { filePath, reason });
@@ -279,13 +276,107 @@ async function preparePatchedFiles(params: {
 
     preparedFiles.push({
       filePath,
-      sha: data.sha,
       updatedContent: currentContent,
       rationales,
     });
   }
 
   return { ok: true, files: preparedFiles };
+}
+
+function isReferenceAlreadyExistsError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+  const status =
+    "status" in error ? (error as { status?: number }).status : undefined;
+  const message =
+    error instanceof Error
+      ? error.message
+      : "message" in error
+        ? String((error as { message?: unknown }).message)
+        : "";
+  return (
+    status === 422 || message.toLowerCase().includes("reference already exists")
+  );
+}
+
+async function commitPatchedTreeAtomically(params: {
+  octokit: Octokit;
+  owner: string;
+  repo: string;
+  headBranch: string;
+  commitMessage: string;
+  files: PreparedFilePatch[];
+}): Promise<string> {
+  const { octokit, owner, repo, headBranch, commitMessage, files } = params;
+  const baseBranch = headBranch.replace(/^refs\/heads\//, "");
+
+  const { data: baseRef } = await octokit.git.getRef({
+    owner,
+    repo,
+    ref: `heads/${baseBranch}`,
+  });
+  const baseCommitSha = baseRef.object.sha;
+
+  const { data: baseCommit } = await octokit.git.getCommit({
+    owner,
+    repo,
+    commit_sha: baseCommitSha,
+  });
+
+  const { data: newTree } = await octokit.git.createTree({
+    owner,
+    repo,
+    base_tree: baseCommit.tree.sha,
+    tree: files.map((file) => ({
+      path: file.filePath,
+      mode: "100644" as const,
+      type: "blob" as const,
+      content: file.updatedContent,
+    })),
+  });
+
+  const { data: newCommit } = await octokit.git.createCommit({
+    owner,
+    repo,
+    message: commitMessage,
+    tree: newTree.sha,
+    parents: [baseCommitSha],
+  });
+
+  return newCommit.sha;
+}
+
+async function upsertBranchRef(params: {
+  octokit: Octokit;
+  owner: string;
+  repo: string;
+  branchName: string;
+  commitSha: string;
+}): Promise<void> {
+  const { octokit, owner, repo, branchName, commitSha } = params;
+
+  try {
+    await octokit.git.createRef({
+      owner,
+      repo,
+      ref: `refs/heads/${branchName}`,
+      sha: commitSha,
+    });
+  } catch (error) {
+    if (!isReferenceAlreadyExistsError(error)) {
+      throw error;
+    }
+
+    await octokit.git.updateRef({
+      owner,
+      repo,
+      ref: `heads/${branchName}`,
+      sha: commitSha,
+      force: true,
+    });
+  }
 }
 
 export async function createFixPr(
@@ -357,23 +448,53 @@ export async function createFixPr(
 
   const commitMessage = `fix(ci): ${diagnosis.rootCauseTitle}`;
 
-  await octokit.git.createRef({
+  const commitSha = await commitPatchedTreeAtomically({
+    octokit,
     owner,
     repo,
-    ref: `refs/heads/${branchName}`,
-    sha: headSha,
+    headBranch,
+    commitMessage,
+    files: prepared.files,
   });
 
-  for (const file of prepared.files) {
-    await octokit.repos.createOrUpdateFileContents({
+  await upsertBranchRef({
+    octokit,
+    owner,
+    repo,
+    branchName,
+    commitSha,
+  });
+
+  const existingPrAfterPush = await findOpenPullByBranch(
+    octokit,
+    owner,
+    repo,
+    branchName,
+  );
+  if (existingPrAfterPush) {
+    await linkDraftPrToComment({
+      octokit,
       owner,
       repo,
-      path: file.filePath,
-      message: commitMessage,
-      content: Buffer.from(file.updatedContent, "utf8").toString("base64"),
-      sha: file.sha,
-      branch: branchName,
+      prNumber: params.prNumber,
+      existingCommentId: params.existingCommentId,
+      workflowRunId,
+      workflowName: params.workflowName,
+      htmlUrl: params.htmlUrl,
+      headSha,
+      diagnosis,
+      sanitizedJobs: params.sanitizedJobs,
+      draftPrNumber: existingPrAfterPush.number,
+      draftPrUrl: existingPrAfterPush.html_url,
+      branchName,
     });
+
+    return {
+      created: true,
+      branchName,
+      prNumber: existingPrAfterPush.number,
+      prUrl: existingPrAfterPush.html_url,
+    };
   }
 
   const { data: createdPr } = await octokit.pulls.create({
