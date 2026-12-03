@@ -104,6 +104,12 @@ Open the dashboard at [http://localhost:3001](http://localhost:3001).
 - **SSE Authentication (`EventSource`):** Live status streaming (`GET /api/events/stream`) relies on `HttpOnly` session cookies (`ci_healer_session` with `EventSource(..., { withCredentials: true })`) because the browser `EventSource` API does not natively support custom `Authorization` headers.
 - **Worker Health Server:** `apps/worker` exposes a lightweight HTTP `GET /health` endpoint on `PORT || 4001` reporting worker uptime and Redis health so Render Web Service deployments satisfy port-binding health checks.
 
+## Known Limitations & Scaling Roadmap
+
+- **BYOK Plan Restoration:** Removing a Bring-Your-Own-Key (BYOK) credential currently resets the user's plan to `free` rather than restoring their prior subscription tier (`previousPlan` field needed).
+- **Commit Comment Deduplication on Retries:** When `prNumber === null` (push-triggered workflow failures), BullMQ job retries can post duplicate commit comments because HTML deduplication markers are currently scoped to PR comments.
+- **In-Memory Stats Aggregation:** `computeAggregatedStats` currently loads run IDs into memory; at 100k+ runs, this should be migrated to a MongoDB `$group` / `$facet` aggregation pipeline.
+
 ## Verification Commands
 
 ```bash
