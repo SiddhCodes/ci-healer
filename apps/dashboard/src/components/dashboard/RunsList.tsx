@@ -7,6 +7,7 @@ export type RunsStatusFilter = "all" | "pr_opened" | "running" | "failed";
 
 interface RunsListProps {
   runs: RunListItemDto[];
+  totalCount?: number;
   meanLatencyMs: number;
   page: number;
   totalPages: number;
@@ -26,6 +27,7 @@ const STATUS_OPTIONS: { id: RunsStatusFilter; label: string }[] = [
 
 export function RunsList({
   runs,
+  totalCount,
   meanLatencyMs,
   page,
   totalPages,
@@ -63,7 +65,7 @@ export function RunsList({
           ) : null}
 
           <span className="text-[12px] text-[#666666] tabular-nums">
-            {runs.length} total runs · {meanLatencyMs} ms avg
+            {totalCount ?? runs.length} total runs · {meanLatencyMs} ms avg
           </span>
         </div>
       </div>

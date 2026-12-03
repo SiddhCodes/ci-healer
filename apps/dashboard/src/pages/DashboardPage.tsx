@@ -2,6 +2,7 @@ import type { RunListItemDto } from "@ci-healer/shared";
 import { Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext, useSearchParams } from "react-router";
+import { FailureCategoryBreakdownCard } from "../components/dashboard/FailureCategoryBreakdownCard";
 import { PatchDiffDrawer } from "../components/dashboard/PatchDiffDrawer";
 import { QuotaCard } from "../components/dashboard/QuotaCard";
 import {
@@ -18,7 +19,7 @@ import { useKeyboardShortcut } from "../hooks/useKeyboardShortcut";
 import { useGetQuotaQuery } from "../store/authApi";
 import { GITHUB_APP_SLUG } from "../store/baseApi";
 import { useGetInstallationsQuery } from "../store/installationsApi";
-import { useGetRunsQuery } from "../store/runsApi";
+import { useGetRunsQuery, useGetStatsQuery } from "../store/runsApi";
 
 export function DashboardPage() {
   const { selectedRepo, setSelectedRepo, hasActiveRuns } =
@@ -27,6 +28,7 @@ export function DashboardPage() {
   const isRunsTab = searchParams.get("tab") === "runs";
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<RunsStatusFilter>("all");
   const [page, setPage] = useState(1);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
@@ -34,11 +36,21 @@ export function DashboardPage() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const installUrl = `https://github.com/apps/${GITHUB_APP_SLUG}/installations/new`;
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
   const { data: quota } = useGetQuotaQuery();
   const { data: installationsData } = useGetInstallationsQuery();
+  const { data: statsData, isLoading: isStatsLoading } = useGetStatsQuery();
   const { data: runsData } = useGetRunsQuery(
     {
       repoFullName: selectedRepo,
+      status: isRunsTab && statusFilter !== "all" ? statusFilter : undefined,
+      search: debouncedSearch || undefined,
       page,
       limit: isRunsTab ? 50 : 20,
     },
@@ -47,7 +59,7 @@ export function DashboardPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [selectedRepo, isRunsTab]);
+  }, [selectedRepo, isRunsTab, debouncedSearch, statusFilter]);
 
   const focusToolbarSearch = useCallback(() => {
     searchInputRef.current?.focus();
@@ -94,35 +106,6 @@ export function DashboardPage() {
     return map;
   }, [runs]);
 
-  const filteredRuns = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return runs.filter((run) => {
-      if (isRunsTab && statusFilter !== "all") {
-        if (statusFilter === "pr_opened" && run.status !== "pr_opened") {
-          return false;
-        }
-        if (
-          statusFilter === "running" &&
-          run.status !== "queued" &&
-          run.status !== "processing"
-        ) {
-          return false;
-        }
-        if (statusFilter === "failed" && run.status !== "failed") {
-          return false;
-        }
-      }
-
-      if (!q) return true;
-      return (
-        run.repoFullName.toLowerCase().includes(q) ||
-        run.workflowName.toLowerCase().includes(q) ||
-        (run.rootCauseTitle?.toLowerCase().includes(q) ?? false) ||
-        run.headBranch.toLowerCase().includes(q)
-      );
-    });
-  }, [runs, searchQuery, isRunsTab, statusFilter]);
-
   const filteredRepos = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return allRepos.filter((repo) => {
@@ -166,8 +149,11 @@ export function DashboardPage() {
       {isRunsTab ? (
         <div className="mt-6 px-6">
           <RunsList
-            runs={filteredRuns}
-            meanLatencyMs={runsData?.stats.meanLatencyMs ?? 0}
+            runs={runs}
+            totalCount={runsData?.pagination.total ?? runs.length}
+            meanLatencyMs={
+              statsData?.meanLatencyMs ?? runsData?.stats.meanLatencyMs ?? 0
+            }
             page={runsData?.pagination.page ?? 1}
             totalPages={runsData?.pagination.totalPages ?? 1}
             onPageChange={setPage}
@@ -186,10 +172,22 @@ export function DashboardPage() {
               quotaUsed={quota?.used ?? 0}
               quotaLimit={quota?.limit ?? 20}
               repoCount={allRepos.length}
-              totalAnalyzed={runsData?.stats.totalRunsAnalyzed ?? 0}
-              totalPrsOpened={runsData?.stats.autoFixPrsOpened ?? 0}
+              totalAnalyzed={
+                statsData?.totalRunsAnalyzed ??
+                runsData?.stats.totalRunsAnalyzed ??
+                0
+              }
+              totalPrsOpened={
+                statsData?.autoFixPrsOpened ??
+                runsData?.stats.autoFixPrsOpened ??
+                0
+              }
             />
             <TelemetryCard latestRun={runs[0]} />
+            <FailureCategoryBreakdownCard
+              stats={statsData ?? runsData?.stats}
+              isLoading={isStatsLoading && !runsData?.stats}
+            />
           </div>
 
           {/* Right Column */}
@@ -243,8 +241,11 @@ export function DashboardPage() {
             </section>
 
             <RunsList
-              runs={filteredRuns}
-              meanLatencyMs={runsData?.stats.meanLatencyMs ?? 0}
+              runs={runs}
+              totalCount={runsData?.pagination.total ?? runs.length}
+              meanLatencyMs={
+                statsData?.meanLatencyMs ?? runsData?.stats.meanLatencyMs ?? 0
+              }
               page={runsData?.pagination.page ?? 1}
               totalPages={runsData?.pagination.totalPages ?? 1}
               onPageChange={setPage}

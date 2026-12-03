@@ -1,7 +1,6 @@
 import type { UserProfileDto } from "@ci-healer/shared";
 import {
   Bell,
-  ChevronsUpDown,
   ExternalLink,
   KeyRound,
   LayoutGrid,
@@ -103,10 +102,9 @@ export function Sidebar({
             {user.username}
           </span>
           <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-[#f2f2f2] px-2 text-[12px] font-medium text-[#4d4d4d]">
-            {user.plan === "byok" ? "BYOK" : "Free"}
+            {user.plan === "byok" ? "BYOK" : user.plan === "pro" ? "Pro" : "Free"}
           </span>
         </Link>
-        <ChevronsUpDown className="h-4 w-4 shrink-0 text-[#8f8f8f]" />
       </div>
 
       {/* Sidebar Search */}

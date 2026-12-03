@@ -17,6 +17,7 @@ export {
   runsApi,
   useGetRunDetailQuery,
   useGetRunsQuery,
+  useGetStatsQuery,
   type GetRunsQueryParams,
 } from "./runsApi";
 export { settingsApi, useUpdateInstallationSettingsMutation } from "./settingsApi";

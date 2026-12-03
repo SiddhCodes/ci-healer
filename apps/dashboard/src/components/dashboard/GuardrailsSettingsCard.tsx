@@ -1,7 +1,12 @@
-import type { InstallationDto } from "@ci-healer/shared";
+import {
+  FailureCategoryEnum,
+  type FailureCategory,
+  type InstallationDto,
+} from "@ci-healer/shared";
 import { Loader2, Plus, X } from "lucide-react";
 import { useState } from "react";
 import { useUpdateInstallationSettingsMutation } from "../../store/settingsApi";
+import { formatCategoryLabel } from "../ui/Badge";
 import { Button } from "../ui/Button";
 
 export function GuardrailsSettingsCard({
@@ -14,6 +19,13 @@ export function GuardrailsSettingsCard({
   );
   const [protectedPaths, setProtectedPaths] = useState<string[]>(
     installation.settings.protectedPaths,
+  );
+  const [allowedCategories, setAllowedCategories] = useState<FailureCategory[]>(
+    () =>
+      (installation.settings.allowedCategories ?? []).filter(
+        (cat): cat is FailureCategory =>
+          FailureCategoryEnum.options.includes(cat as FailureCategory),
+      ),
   );
   const [newPath, setNewPath] = useState("");
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -28,6 +40,14 @@ export function GuardrailsSettingsCard({
     setNewPath("");
   };
 
+  const toggleCategory = (category: FailureCategory) => {
+    setAllowedCategories((prev) =>
+      prev.includes(category)
+        ? prev.filter((item) => item !== category)
+        : [...prev, category],
+    );
+  };
+
   const handleSave = async () => {
     setSavedNotice(null);
     await updateSettings({
@@ -35,6 +55,7 @@ export function GuardrailsSettingsCard({
       settings: {
         autoDraftPr,
         protectedPaths,
+        allowedCategories,
       },
     }).unwrap();
     setSavedNotice("Saved");
@@ -111,6 +132,48 @@ export function GuardrailsSettingsCard({
             <Plus className="h-3.5 w-3.5" />
             Add
           </Button>
+        </div>
+      </div>
+
+      <div className="mt-4">
+        <label className="block text-[12px] font-medium text-[#666666]">
+          Allowed Auto-Fix Failure Categories
+        </label>
+        <p className="mt-0.5 text-[11px] text-[#8f8f8f]">
+          Leave on &quot;All categories&quot; to permit Draft PRs for any
+          auto-fixable failure, or restrict to selected categories.
+        </p>
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            aria-pressed={allowedCategories.length === 0}
+            onClick={() => setAllowedCategories([])}
+            className={`inline-flex h-7 items-center rounded-[6px] border px-2.5 text-[12px] font-medium transition ${
+              allowedCategories.length === 0
+                ? "border-[#171717] bg-[#171717] text-white"
+                : "border-[#ebebeb] bg-[#ffffff] text-[#666666] hover:bg-[#f2f2f2] hover:text-[#171717]"
+            }`}
+          >
+            All categories
+          </button>
+          {FailureCategoryEnum.options.map((category) => {
+            const active = allowedCategories.includes(category);
+            return (
+              <button
+                key={category}
+                type="button"
+                aria-pressed={active}
+                onClick={() => toggleCategory(category)}
+                className={`inline-flex h-7 items-center rounded-[6px] border px-2.5 text-[12px] font-medium transition ${
+                  active
+                    ? "border-[#171717] bg-[#171717] text-white"
+                    : "border-[#ebebeb] bg-[#ffffff] text-[#666666] hover:bg-[#f2f2f2] hover:text-[#171717]"
+                }`}
+              >
+                {formatCategoryLabel(category)}
+              </button>
+            );
+          })}
         </div>
       </div>
 
