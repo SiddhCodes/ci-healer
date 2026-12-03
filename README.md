@@ -102,7 +102,7 @@ Open the dashboard at [http://localhost:3001](http://localhost:3001).
 
 - **Billing / Plan Tiers:** Plan-level quota enforcement (`free`: 20/month, `pro`: 500/month, `byok`: unlimited) is implemented in the backend (`PLAN_MONTHLY_QUOTAS` in `packages/db/src/models/user.ts` and `apps/worker/src/services/quota.ts`), while `"pro"` plan assignment is currently manual (no Stripe billing/webhook integration yet).
 - **SSE Authentication (`EventSource`):** Live status streaming (`GET /api/events/stream`) relies on `HttpOnly` session cookies (`ci_healer_session` with `EventSource(..., { withCredentials: true })`) because the browser `EventSource` API does not natively support custom `Authorization` headers.
-- **Worker Health Server:** `apps/worker` exposes a lightweight HTTP `GET /health` endpoint on `PORT || 4001` reporting worker uptime and Redis health so Render Web Service deployments satisfy port-binding health checks.
+- **Worker Health Server:** `apps/worker` binds a lightweight HTTP `GET /health` endpoint on `PORT || 4001` reporting worker uptime and Redis health for local/ops monitoring and optional Render Web Service deployments (`type: web` with `healthCheckPath: /health`). In `render.yaml`, `ci-healer-worker` is configured as a Render Background Worker (`type: worker`, `plan: starter`) with `PORT=4001`.
 
 ## Known Limitations & Scaling Roadmap
 

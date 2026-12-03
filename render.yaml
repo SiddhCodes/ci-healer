@@ -42,6 +42,9 @@ services:
       - key: PORT
         value: "3000"
 
+  # Deployed as a Render Background Worker (starter plan).
+  # apps/worker also binds GET /health on PORT || 4001 for local/ops checks or
+  # Render free-tier Web Service deployments (switch to `type: web` + `healthCheckPath: /health`).
   - type: worker
     name: ci-healer-worker
     runtime: docker
@@ -51,3 +54,5 @@ services:
     autoDeploy: true
     envVars:
       - fromGroup: ci-healer-shared-env
+      - key: PORT
+        value: "4001"

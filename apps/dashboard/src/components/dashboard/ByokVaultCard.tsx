@@ -6,6 +6,10 @@ import {
 } from "../../store/authApi";
 import { Button } from "../ui/Button";
 
+function extractApiError(err: unknown, fallback: string): string {
+  return (err as { data?: { error?: string } })?.data?.error ?? fallback;
+}
+
 export function ByokVaultCard({ hasCustomKey }: { hasCustomKey: boolean }) {
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [byokMessage, setByokMessage] = useState<string | null>(null);
@@ -24,18 +28,19 @@ export function ByokVaultCard({ hasCustomKey }: { hasCustomKey: boolean }) {
       setApiKeyInput("");
       setByokMessage("Gemini API key verified, encrypted, and activated.");
     } catch (err) {
-      const msg =
-        (err as { data?: { error?: string } })?.data?.error ??
-        "Failed to validate Gemini API key.";
-      setByokError(msg);
+      setByokError(extractApiError(err, "Failed to validate Gemini API key."));
     }
   };
 
   const handleRemoveByok = async () => {
     setByokMessage(null);
     setByokError(null);
-    await removeByokKey().unwrap();
-    setByokMessage("Custom Gemini API key removed.");
+    try {
+      await removeByokKey().unwrap();
+      setByokMessage("Custom Gemini API key removed.");
+    } catch (err) {
+      setByokError(extractApiError(err, "Failed to remove Gemini API key."));
+    }
   };
 
   return (
