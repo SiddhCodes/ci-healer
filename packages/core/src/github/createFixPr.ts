@@ -45,6 +45,10 @@ interface PreparedFilePatch {
   rationales: string[];
 }
 
+/**
+ * Applies a patch only when `originalSnippet` matches a single exact location in `content`.
+ * Rejects missing or ambiguous snippets so AI hallucinations never corrupt files.
+ */
 export function applyUniquePatch(
   content: string,
   originalSnippet: string,
@@ -163,7 +167,32 @@ async function linkDraftPrToComment(params: {
   draftPrUrl: string;
   branchName: string;
 }): Promise<void> {
+  const updatedBody = formatDiagnosisComment({
+    workflowRunId: params.workflowRunId,
+    workflowName: params.workflowName,
+    htmlUrl: params.htmlUrl,
+    headSha: params.headSha,
+    diagnosis: params.diagnosis,
+    sanitizedJobs: params.sanitizedJobs,
+    draftFixPr: {
+      number: params.draftPrNumber,
+      url: params.draftPrUrl,
+      branch: params.branchName,
+    },
+  });
+
   if (params.prNumber === null) {
+    if (
+      params.existingCommentId !== undefined &&
+      typeof params.octokit.repos?.updateCommitComment === "function"
+    ) {
+      await params.octokit.repos.updateCommitComment({
+        owner: params.owner,
+        repo: params.repo,
+        comment_id: params.existingCommentId,
+        body: updatedBody,
+      });
+    }
     return;
   }
 
@@ -180,20 +209,6 @@ async function linkDraftPrToComment(params: {
   if (targetCommentId === undefined) {
     return;
   }
-
-  const updatedBody = formatDiagnosisComment({
-    workflowRunId: params.workflowRunId,
-    workflowName: params.workflowName,
-    htmlUrl: params.htmlUrl,
-    headSha: params.headSha,
-    diagnosis: params.diagnosis,
-    sanitizedJobs: params.sanitizedJobs,
-    draftFixPr: {
-      number: params.draftPrNumber,
-      url: params.draftPrUrl,
-      branch: params.branchName,
-    },
-  });
 
   await params.octokit.issues.updateComment({
     owner: params.owner,
@@ -379,6 +394,14 @@ async function upsertBranchRef(params: {
   }
 }
 
+/**
+ * Creates (or reuses idempotently) a Draft Fix PR on `ci-healer/fix-<runId>-attempt-<attempt>`:
+ * 1. Verifies auto-fixable flag and confidence >= 0.85.
+ * 2. Checks for an existing open PR on the deterministic branch name.
+ * 3. Fetches and patches each file via exact unique-substring matching.
+ * 4. Commits all patched files in a single atomic Git Tree + Commit.
+ * 5. Opens the Draft PR and updates the original diagnosis comment with its link.
+ */
 export async function createFixPr(
   octokit: Octokit,
   params: CreateFixPrParams,

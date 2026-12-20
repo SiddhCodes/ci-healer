@@ -37,6 +37,7 @@ export interface QuotaRedisClient {
 
 export interface ConsumeQuotaResult {
   charged: boolean;
+  chargedMonthKey?: string;
   alreadyCharged?: boolean;
   exceeded?: boolean;
   reason?: string;
@@ -55,9 +56,16 @@ function nextQuotaResetDate(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
 }
 
-function getMonthlyRedisKey(githubId: string, now: Date): string {
-  const monthKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+function formatMonthKey(now: Date): string {
+  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+function getMonthlyRedisKeyForMonth(githubId: string, monthKey: string): string {
   return `quota:user:${githubId}:${monthKey}`;
+}
+
+function getMonthlyRedisKey(githubId: string, now: Date): string {
+  return getMonthlyRedisKeyForMonth(githubId, formatMonthKey(now));
 }
 
 function getChargeLockKey(chargeKey: string): string {
@@ -229,7 +237,8 @@ export async function consumeTenantQuota(
   }
 
   const now = new Date();
-  const monthlyRedisKey = getMonthlyRedisKey(policy.userGithubId, now);
+  const monthKey = formatMonthKey(now);
+  const monthlyRedisKey = getMonthlyRedisKeyForMonth(policy.userGithubId, monthKey);
   const limit = policy.monthlyLimit ?? null;
   let redisIncremented = false;
 
@@ -280,14 +289,14 @@ export async function consumeTenantQuota(
         };
       }
 
-      return { charged: true };
+      return { charged: true, chargedMonthKey: monthKey };
     }
 
     await User.updateOne(
       { githubId: policy.userGithubId },
       { $inc: { monthlyHealsUsed: 1 } },
     );
-    return { charged: true };
+    return { charged: true, chargedMonthKey: monthKey };
   } catch (error) {
     if (options.redisClient) {
       if (redisIncremented) {
@@ -302,11 +311,13 @@ export async function consumeTenantQuota(
 /**
  * Compensating rollback invoked when an unexpected failure occurs after quota
  * consumption so Redis counters, Mongo usage, and retry idempotency stay in sync.
+ * Uses `chargedMonthKey` so a UTC month rollover never decrements the next month's quota.
  */
 export async function rollbackTenantQuota(
   policy: TenantQuotaResolution,
   options: {
     chargeKey: string;
+    chargedMonthKey?: string;
     redisClient?: QuotaRedisClient;
   },
 ): Promise<void> {
@@ -314,17 +325,24 @@ export async function rollbackTenantQuota(
     return;
   }
 
-  const now = new Date();
-  const monthlyRedisKey = getMonthlyRedisKey(policy.userGithubId, now);
+  const currentMonthKey = formatMonthKey(new Date());
+  const targetMonthKey = options.chargedMonthKey ?? currentMonthKey;
+  const monthlyRedisKey = getMonthlyRedisKeyForMonth(
+    policy.userGithubId,
+    targetMonthKey,
+  );
   const lockKey = getChargeLockKey(options.chargeKey);
 
-  await User.updateOne(
-    {
-      githubId: policy.userGithubId,
-      monthlyHealsUsed: { $gt: 0 },
-    },
-    { $inc: { monthlyHealsUsed: -1 } },
-  ).catch(() => {});
+  // Only roll back Mongo's current-month counter if we are still in the same UTC billing month.
+  if (targetMonthKey === currentMonthKey) {
+    await User.updateOne(
+      {
+        githubId: policy.userGithubId,
+        monthlyHealsUsed: { $gt: 0 },
+      },
+      { $inc: { monthlyHealsUsed: -1 } },
+    ).catch(() => {});
+  }
 
   if (options.redisClient) {
     if (policy.monthlyLimit !== null && policy.monthlyLimit !== undefined) {

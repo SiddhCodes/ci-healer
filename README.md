@@ -106,10 +106,6 @@ Open the dashboard at [http://localhost:3001](http://localhost:3001).
 
 ## Known Limitations & Scaling Roadmap
 
-- **BYOK Plan Restoration:** Removing a Bring-Your-Own-Key (BYOK) credential currently resets the user's plan to `free` rather than restoring their prior subscription tier (`previousPlan` field needed).
-- **Commit Comment Deduplication on Retries:** When `prNumber === null` (push-triggered workflow failures), BullMQ job retries can post duplicate commit comments because HTML deduplication markers are currently scoped to PR comments.
-- **In-Memory Stats Aggregation:** `computeAggregatedStats` currently loads run IDs into memory; at 100k+ runs, this should be migrated to a MongoDB `$group` / `$facet` aggregation pipeline.
-- **Month-Boundary Quota Rollback Edge Case:** If a diagnosis starts near UTC month-end and fails after the monthly window rolls over, quota rollback may decrement the new month's counter rather than the original billing window.
 - **Duplicate Stats Aggregation on Dashboard Load:** `DashboardPage` queries both `/api/stats` and `/api/runs`, and `listRuns()` currently invokes `computeAggregatedStats()` internally as well.
 - **Dashboard `failureCategory` Filter UI:** The backend `GET /api/runs` endpoint supports `failureCategory` filtering, though the dashboard UI currently filters by repository, status, and text search.
 - **Pre-Flight Quota Concurrency Window:** `checkTenantPolicyAndQuota()` performs a read-only check before Gemini execution while `consumeTenantQuota()` charges atomically post-diagnosis, allowing concurrent burst jobs near a limit to call Gemini even though only valid quota units are charged.

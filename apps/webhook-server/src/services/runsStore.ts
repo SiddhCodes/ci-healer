@@ -1,6 +1,8 @@
 import {
   DiagnosisReport,
   WorkflowRunRecord,
+  type IDiagnosisReport,
+  type IWorkflowRunRecord,
 } from "@ci-healer/db";
 import type {
   DashboardStatsDto,
@@ -40,17 +42,59 @@ const DEFAULT_PAGE_LIMIT = 20;
 const MAX_PAGE_LIMIT = 100;
 const TERMINAL_RUN_STATUSES = ["completed", "pr_opened", "failed"] as const;
 
+const EMPTY_STATS: DashboardStatsDto = {
+  totalRunsAnalyzed: 0,
+  meanLatencyMs: 0,
+  autoFixPrsOpened: 0,
+  topFailureCategory: null,
+  failureCategoryBreakdown: [],
+};
+
+function toRunListItemDto(
+  record: IWorkflowRunRecord & { _id: mongoose.Types.ObjectId },
+  report?: Pick<
+    IDiagnosisReport,
+    | "failureCategory"
+    | "rootCauseTitle"
+    | "confidenceScore"
+    | "isAutoFixable"
+    | "latencyMs"
+    | "draftPrNumber"
+    | "draftPrUrl"
+  > | null,
+): RunListItemDto {
+  return {
+    id: record._id.toString(),
+    repoFullName: record.repoFullName,
+    workflowRunId: record.workflowRunId,
+    workflowName: record.workflowName,
+    runAttempt: record.runAttempt,
+    headSha: record.headSha,
+    headBranch: record.headBranch,
+    prNumber: record.prNumber,
+    htmlUrl: record.htmlUrl,
+    status: record.status,
+    failureCategory: report?.failureCategory ?? null,
+    rootCauseTitle: report?.rootCauseTitle ?? null,
+    confidenceScore: report?.confidenceScore ?? null,
+    isAutoFixable: report?.isAutoFixable ?? null,
+    latencyMs: report?.latencyMs ?? null,
+    draftPrNumber: report?.draftPrNumber ?? null,
+    draftPrUrl: report?.draftPrUrl ?? null,
+    createdAt: record.createdAt.toISOString(),
+    completedAt: record.completedAt ? record.completedAt.toISOString() : null,
+  };
+}
+
+/**
+ * Computes tenant-scoped dashboard metrics completely inside MongoDB via aggregation
+ * pipelines so large run histories never load unbounded document IDs into Node memory.
+ */
 async function computeAggregatedStats(
   installationIds?: number[],
 ): Promise<DashboardStatsDto> {
   if (installationIds && installationIds.length === 0) {
-    return {
-      totalRunsAnalyzed: 0,
-      meanLatencyMs: 0,
-      autoFixPrsOpened: 0,
-      topFailureCategory: null,
-      failureCategoryBreakdown: [],
-    };
+    return { ...EMPTY_STATS, failureCategoryBreakdown: [] };
   }
 
   const tenantRunFilter: Record<string, unknown> = {
@@ -58,66 +102,72 @@ async function computeAggregatedStats(
     ...(installationIds ? { installationId: { $in: installationIds } } : {}),
   };
 
-  let reportMatchFilter: Record<string, unknown> = {};
-  {
-    const tenantRunIds = await WorkflowRunRecord.find(tenantRunFilter)
-      .select("_id")
-      .lean();
-    const ids = tenantRunIds.map((r) => r._id);
-    if (ids.length === 0) {
-      return {
-        totalRunsAnalyzed: 0,
-        meanLatencyMs: 0,
-        autoFixPrsOpened: 0,
-        topFailureCategory: null,
-        failureCategoryBreakdown: [],
-      };
-    }
-    reportMatchFilter = { workflowRunRecordId: { $in: ids } };
-  }
-
-  const [totalRunsAnalyzed, autoFixPrsOpened, latencyAgg, categoryAgg] =
-    await Promise.all([
-      WorkflowRunRecord.countDocuments({
-        ...tenantRunFilter,
-        status: { $in: [...TERMINAL_RUN_STATUSES] },
-      }),
-      WorkflowRunRecord.countDocuments({
-        ...tenantRunFilter,
-        status: "pr_opened",
-      }),
-      DiagnosisReport.aggregate<{ avgLatency: number }>([
-        {
-          $match: {
-            ...reportMatchFilter,
-            latencyMs: { $type: "number" },
+  const [runCounts, reportStats] = await Promise.all([
+    WorkflowRunRecord.aggregate<{
+      totalRunsAnalyzed: number;
+      autoFixPrsOpened: number;
+    }>([
+      { $match: tenantRunFilter },
+      {
+        $group: {
+          _id: null,
+          totalRunsAnalyzed: {
+            $sum: {
+              $cond: [{ $in: ["$status", [...TERMINAL_RUN_STATUSES]] }, 1, 0],
+            },
+          },
+          autoFixPrsOpened: {
+            $sum: { $cond: [{ $eq: ["$status", "pr_opened"] }, 1, 0] },
           },
         },
-        { $group: { _id: null, avgLatency: { $avg: "$latencyMs" } } },
-      ]),
-      DiagnosisReport.aggregate<{ _id: FailureCategory; count: number }>([
-        ...(Object.keys(reportMatchFilter).length > 0
-          ? [{ $match: reportMatchFilter }]
-          : []),
-        { $group: { _id: "$failureCategory", count: { $sum: 1 } } },
-        { $sort: { count: -1 } },
-      ]),
-    ]);
+      },
+    ]),
+    WorkflowRunRecord.aggregate<{
+      latency: { avgLatency: number }[];
+      categories: { _id: FailureCategory; count: number }[];
+    }>([
+      { $match: tenantRunFilter },
+      {
+        $lookup: {
+          from: DiagnosisReport.collection.name,
+          localField: "_id",
+          foreignField: "workflowRunRecordId",
+          as: "report",
+        },
+      },
+      { $unwind: "$report" },
+      {
+        $facet: {
+          latency: [
+            { $match: { "report.latencyMs": { $type: "number" } } },
+            { $group: { _id: null, avgLatency: { $avg: "$report.latencyMs" } } },
+          ],
+          categories: [
+            { $group: { _id: "$report.failureCategory", count: { $sum: 1 } } },
+            { $sort: { count: -1 } },
+          ],
+        },
+      },
+    ]),
+  ]);
 
-  const failureCategoryBreakdown = categoryAgg.map((entry) => ({
+  const counts = runCounts[0];
+  const facets = reportStats[0];
+  const failureCategoryBreakdown = (facets?.categories ?? []).map((entry) => ({
     category: entry._id,
     count: entry.count,
   }));
 
   return {
-    totalRunsAnalyzed,
-    meanLatencyMs: Math.round(latencyAgg[0]?.avgLatency ?? 0),
-    autoFixPrsOpened,
+    totalRunsAnalyzed: counts?.totalRunsAnalyzed ?? 0,
+    meanLatencyMs: Math.round(facets?.latency[0]?.avgLatency ?? 0),
+    autoFixPrsOpened: counts?.autoFixPrsOpened ?? 0,
     topFailureCategory: failureCategoryBreakdown[0] ?? null,
     failureCategoryBreakdown,
   };
 }
 
+/** Creates the MongoDB-backed repository for dashboard runs, details, and analytics. */
 export function createMongoRunsStore(): RunsStore {
   return {
     async listRuns(filter: ListRunsFilter): Promise<PaginatedRunsResponseDto> {
@@ -132,13 +182,7 @@ export function createMongoRunsStore(): RunsStore {
         return {
           runs: [],
           pagination: { page, limit, total: 0, totalPages: 0 },
-          stats: {
-            totalRunsAnalyzed: 0,
-            meanLatencyMs: 0,
-            autoFixPrsOpened: 0,
-            topFailureCategory: null,
-            failureCategoryBreakdown: [],
-          },
+          stats: { ...EMPTY_STATS, failureCategoryBreakdown: [] },
         };
       }
 
@@ -238,32 +282,9 @@ export function createMongoRunsStore(): RunsStore {
         reports.map((report) => [report.workflowRunRecordId.toString(), report]),
       );
 
-      const runs: RunListItemDto[] = records.map((record) => {
-        const report = reportByRecordId.get(record._id.toString());
-        return {
-          id: record._id.toString(),
-          repoFullName: record.repoFullName,
-          workflowRunId: record.workflowRunId,
-          workflowName: record.workflowName,
-          runAttempt: record.runAttempt,
-          headSha: record.headSha,
-          headBranch: record.headBranch,
-          prNumber: record.prNumber,
-          htmlUrl: record.htmlUrl,
-          status: record.status,
-          failureCategory: report?.failureCategory ?? null,
-          rootCauseTitle: report?.rootCauseTitle ?? null,
-          confidenceScore: report?.confidenceScore ?? null,
-          isAutoFixable: report?.isAutoFixable ?? null,
-          latencyMs: report?.latencyMs ?? null,
-          draftPrNumber: report?.draftPrNumber ?? null,
-          draftPrUrl: report?.draftPrUrl ?? null,
-          createdAt: record.createdAt.toISOString(),
-          completedAt: record.completedAt
-            ? record.completedAt.toISOString()
-            : null,
-        };
-      });
+      const runs: RunListItemDto[] = records.map((record) =>
+        toRunListItemDto(record, reportByRecordId.get(record._id.toString())),
+      );
 
       return {
         runs,
@@ -294,27 +315,7 @@ export function createMongoRunsStore(): RunsStore {
       }).lean();
 
       const data: RunDetailDto = {
-        id: record._id.toString(),
-        repoFullName: record.repoFullName,
-        workflowRunId: record.workflowRunId,
-        workflowName: record.workflowName,
-        runAttempt: record.runAttempt,
-        headSha: record.headSha,
-        headBranch: record.headBranch,
-        prNumber: record.prNumber,
-        htmlUrl: record.htmlUrl,
-        status: record.status,
-        failureCategory: report?.failureCategory ?? null,
-        rootCauseTitle: report?.rootCauseTitle ?? null,
-        confidenceScore: report?.confidenceScore ?? null,
-        isAutoFixable: report?.isAutoFixable ?? null,
-        latencyMs: report?.latencyMs ?? null,
-        draftPrNumber: report?.draftPrNumber ?? null,
-        draftPrUrl: report?.draftPrUrl ?? null,
-        createdAt: record.createdAt.toISOString(),
-        completedAt: record.completedAt
-          ? record.completedAt.toISOString()
-          : null,
+        ...toRunListItemDto(record, report),
         errorMessage: record.errorMessage,
         diagnosis: report
           ? {

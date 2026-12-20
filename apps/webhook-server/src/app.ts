@@ -22,6 +22,13 @@ const WEBHOOK_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const WEBHOOK_RATE_LIMIT_MAX = 300;
 const WEBHOOK_RATE_LIMIT_PREFIX = "rl:webhook:";
 
+/**
+ * Builds the Express 5 application with:
+ * - Helmet security headers & credentialed CORS for the dashboard origin
+ * - Redis-backed rate limiters on `/api/auth` and `/api/webhooks`
+ * - Health check (`GET /health`) reporting MongoDB & Redis readiness
+ * - Authenticated REST endpoints, SSE live stream, and raw-body GitHub webhooks
+ */
 export function createApp(deps: WebhookAppDependencies): Express {
   const app = express();
   const requireAuth = createRequireAuthMiddleware(deps.authResolver);

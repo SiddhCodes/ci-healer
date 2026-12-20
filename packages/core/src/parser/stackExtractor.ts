@@ -36,6 +36,10 @@ const ESLINT_FILE_HEADER_REGEX = new RegExp(
 const ESLINT_DIAGNOSTIC_LINE_REGEX =
   /^\s*(\d+):(\d+)\s+(?:error|warning)\b/;
 
+/**
+ * Normalizes runner-absolute file paths (e.g. `/home/runner/work/repo/repo/src/a.ts`)
+ * into repo-relative paths while filtering out URLs, Node internals, and `node_modules`.
+ */
 export function normalizeRepoFilePath(rawPath: string): string | null {
   let normalized = rawPath.trim().replace(/^file:\/\//, "").replace(/\\/g, "/");
 
@@ -82,6 +86,7 @@ export function normalizeRepoFilePath(rawPath: string): string | null {
   return normalized;
 }
 
+/** Extracts deduplicated `filePath:line(:column)` locations from TypeScript, Vite/Vitest, Node, and ESLint logs. */
 export function extractStackLocations(logText: string): StackLocation[] {
   const locations: StackLocation[] = [];
   const seen = new Set<string>();

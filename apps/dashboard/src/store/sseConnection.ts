@@ -77,6 +77,11 @@ function openSharedEventSource(): void {
   eventSource = source;
 }
 
+/**
+ * Subscribes a listener to the shared singleton `EventSource` (`/api/events/stream`).
+ * Uses reference counting so multiple mounted RTK Query cache entries share one
+ * HTTP SSE connection, closing it only when the last subscriber unmounts.
+ */
 export function subscribeToDiagnosisEvents(
   listener: DiagnosisEventListener,
   dispatch: TelemetryDispatch,

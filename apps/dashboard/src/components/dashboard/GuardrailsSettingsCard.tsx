@@ -50,15 +50,19 @@ export function GuardrailsSettingsCard({
 
   const handleSave = async () => {
     setSavedNotice(null);
-    await updateSettings({
-      installationId: installation.installationId,
-      settings: {
-        autoDraftPr,
-        protectedPaths,
-        allowedCategories,
-      },
-    }).unwrap();
-    setSavedNotice("Saved");
+    try {
+      await updateSettings({
+        installationId: installation.installationId,
+        settings: {
+          autoDraftPr,
+          protectedPaths,
+          allowedCategories,
+        },
+      }).unwrap();
+      setSavedNotice("Saved");
+    } catch {
+      // Error feedback renders via RTK Query's `error` state below.
+    }
   };
 
   return (

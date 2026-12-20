@@ -118,6 +118,7 @@ export interface DiagnoseFailureOutput {
   model: string;
 }
 
+/** Builds a grounded Markdown prompt combining sanitized logs, source snippets, and commit/PR diffs. */
 export function buildDiagnosisPrompt(input: DiagnoseFailureInput): string {
   const sections: string[] = [
     `Repository: ${input.repoFullName}`,
@@ -163,6 +164,10 @@ export function buildDiagnosisPrompt(input: DiagnoseFailureInput): string {
   return sections.join("\n\n");
 }
 
+/**
+ * Runs Gemini structured JSON diagnosis (`gemini-2.5-flash`, temperature 0.1)
+ * and validates the response against `DiagnosisResultSchema`.
+ */
 export async function diagnoseFailure(
   input: DiagnoseFailureInput,
   options: DiagnoseFailureOptions = {},

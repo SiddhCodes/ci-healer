@@ -6,7 +6,7 @@ export type { Redis, RedisOptions } from "ioredis";
 export { decryptSecret, encryptSecret } from "./crypto.js";
 
 export { PLAN_MONTHLY_QUOTAS, User } from "./models/user.js";
-export type { IUser, UserDocument, UserPlan } from "./models/user.js";
+export type { BaseUserPlan, IUser, UserDocument, UserPlan } from "./models/user.js";
 
 export {
   DEFAULT_PROTECTED_PATHS,

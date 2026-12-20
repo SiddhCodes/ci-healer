@@ -61,4 +61,19 @@ describe("GuardrailsSettingsCard", () => {
       });
     });
   });
+
+  it("handles rejected save mutations gracefully without unhandled rejections", async () => {
+    mockUpdateSettings.mockReturnValue({
+      unwrap: vi.fn().mockRejectedValue({ data: { error: "Forbidden" } }),
+    });
+
+    render(<GuardrailsSettingsCard installation={sampleInstallation} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Guardrails" }));
+
+    await waitFor(() => {
+      expect(mockUpdateSettings).toHaveBeenCalled();
+    });
+    expect(screen.queryByText("Saved")).not.toBeInTheDocument();
+  });
 });

@@ -11,6 +11,7 @@ function normalizePath(filePath: string): string {
   return filePath.trim().replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
+/** Returns true if a file belongs to a test suite (tests must never be auto-edited to pass CI). */
 export function isTestFilePath(filePath: string): boolean {
   const normalized = normalizePath(filePath);
   return /(^|\/)(?:__tests__\/|[^/]+\.(?:test|spec)\.[^/]+$)/i.test(
@@ -18,6 +19,7 @@ export function isTestFilePath(filePath: string): boolean {
   );
 }
 
+/** Converts a simple glob pattern (`**`, `*`, `?`) into an anchored RegExp. */
 export function globToRegex(pattern: string): RegExp {
   const escaped = pattern
     .replace(/[.+^${}()|[\]\\]/g, "\\$&")
@@ -53,6 +55,13 @@ export function matchesProtectedPath(
   return false;
 }
 
+/**
+ * Enforces source-only safety guardrails before opening a Draft Fix PR:
+ * - Installation `autoDraftPr` flag
+ * - `.ci-healer.yml` `maxFilesPerPatch` cap
+ * - Installation `allowedCategories` whitelist
+ * - Never modify test files (`*.test.*`, `*.spec.*`, `__tests__/`) or protected/ignored globs
+ */
 export function validatePatchesAgainstGuardrails(
   patches: DiagnosisPatch[],
   options: {

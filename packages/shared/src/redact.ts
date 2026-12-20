@@ -1,11 +1,14 @@
+// Matches GitHub tokens (ghs_, gho_, ghp_, ghu_, ghr_), JWTs, and Google Gemini API keys.
 const GITHUB_TOKEN_REGEX = /\b(?:ghs|gho|ghp|ghu|ghr)_[A-Za-z0-9_]{8,}\b/g;
 const JWT_REGEX =
   /\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b/g;
 const GEMINI_KEY_REGEX = /\bAIza[0-9A-Za-z_-]{20,}\b/g;
 
+// Object keys whose values are always masked regardless of value format.
 const SENSITIVE_KEY_REGEX =
   /^(?:token|accessToken|refreshToken|apiKey|geminiApiKey|encryptedGeminiKey|privateKey|authorization|cookie|secret|jwt|password)$/i;
 
+/** Scrubs recognizable API keys, GitHub tokens, and JWTs from an arbitrary log string. */
 export function redactString(input: string): string {
   return input
     .replace(GITHUB_TOKEN_REGEX, "[REDACTED_GITHUB_TOKEN]")
@@ -13,6 +16,7 @@ export function redactString(input: string): string {
     .replace(GEMINI_KEY_REGEX, "[REDACTED_GEMINI_KEY]");
 }
 
+/** Recursively masks sensitive keys and token patterns in structured log metadata. */
 export function redactLogValue(
   value: unknown,
   seen: WeakSet<object> = new WeakSet(),
@@ -65,6 +69,7 @@ export function redactLogValue(
   return String(value);
 }
 
+/** Formats a single-line JSON log record with automatic secret redaction. */
 export function formatSafeLog(
   level: "info" | "warn" | "error",
   event: string,

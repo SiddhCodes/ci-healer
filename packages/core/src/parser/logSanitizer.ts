@@ -45,6 +45,7 @@ const NOISE_LINE_PATTERNS: RegExp[] = [
 const SETUP_GROUP_TITLE_REGEX =
   /^##\[group\](?:Set up job|Runner Image|Operating System|Runner Image Provisioner|GITHUB_TOKEN Permissions|Secret source|Prepare workflow directory|Prepare all required actions|Getting action download info|Complete job name|Post\b|Cleaning up|Run actions\/|Run pnpm\/action-setup)/i;
 
+/** Strips ANSI color codes and GitHub Actions UTC timestamp prefixes from a single log line. */
 export function stripAnsiAndTimestamp(line: string): string {
   const withoutAnsi = line.replace(ANSI_REGEX, "");
   return withoutAnsi.replace(ISO_TIMESTAMP_PREFIX_REGEX, "").trimEnd();
@@ -222,6 +223,12 @@ function compressWithBudget(lines: string[], maxLines: number): string[] {
   return ordered.slice(0, maxLines).map((idx) => lines[idx]!);
 }
 
+/**
+ * Two-stage CI log compressor:
+ * 1. Strips ANSI codes, timestamps, setup group boilerplate, and download noise.
+ * 2. Shrinks context windows around error anchor lines (`[12, 8, 5, 3, 1, 0]`)
+ *    until the output fits within `maxLines` (default 180).
+ */
 export function sanitizeLog(
   rawLog: string,
   options: SanitizeLogOptions = {},

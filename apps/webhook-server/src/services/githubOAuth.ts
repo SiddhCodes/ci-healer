@@ -37,6 +37,8 @@ export interface GitHubOAuthClient {
   ): Promise<GitHubUserInstallation[]>;
 }
 
+const GITHUB_API_TIMEOUT_MS = 10_000;
+
 function buildGitHubHeaders(accessToken: string): Record<string, string> {
   return {
     Authorization: `Bearer ${accessToken}`,
@@ -45,6 +47,7 @@ function buildGitHubHeaders(accessToken: string): Record<string, string> {
   };
 }
 
+/** Keeps only installations belonging to this configured GitHub App (`GITHUB_APP_ID`). */
 function filterByConfiguredAppId(
   installations: GitHubUserInstallation[],
 ): GitHubUserInstallation[] {
@@ -62,6 +65,7 @@ function filterByConfiguredAppId(
   );
 }
 
+/** Extracts the `rel="next"` URL from GitHub's RFC 8288 `Link` response header. */
 function parseNextLinkHeader(linkHeader: string | null): string | null {
   if (!linkHeader) return null;
   for (const part of linkHeader.split(",")) {
@@ -73,6 +77,7 @@ function parseNextLinkHeader(linkHeader: string | null): string | null {
   return null;
 }
 
+/** Follows GitHub `Link: rel="next"` pagination until all pages are collected. */
 async function fetchPaginatedGitHubList<T>(
   initialUrl: string,
   headers: Record<string, string>,
@@ -82,7 +87,10 @@ async function fetchPaginatedGitHubList<T>(
   let nextUrl: string | null = initialUrl;
 
   while (nextUrl) {
-    const res = await fetch(nextUrl, { headers });
+    const res = await fetch(nextUrl, {
+      headers,
+      signal: AbortSignal.timeout(GITHUB_API_TIMEOUT_MS),
+    });
     if (!res.ok) {
       return { ok: items.length > 0, items };
     }
@@ -95,6 +103,33 @@ async function fetchPaginatedGitHubList<T>(
   return { ok: true, items };
 }
 
+/** Fetches all repositories accessible to an installation using App-level credentials. */
+async function listReposViaAppInstallation(
+  installationId: number,
+): Promise<GitHubInstallationRepository[]> {
+  const octokit = createInstallationOctokit(installationId);
+  const repos =
+    typeof octokit.paginate === "function"
+      ? await octokit.paginate(octokit.apps.listReposAccessibleToInstallation, {
+          per_page: 100,
+        })
+      : (
+          await octokit.apps.listReposAccessibleToInstallation({
+            per_page: 100,
+          })
+        ).data.repositories;
+
+  return repos.map((repo) => ({
+    id: repo.id,
+    full_name: repo.full_name,
+    private: repo.private,
+  }));
+}
+
+/**
+ * Lists repositories for an installation, trying the user's OAuth token first
+ * and falling back to App installation auth if the user token fails or lacks scope.
+ */
 async function fetchInstallationRepositories(
   installationId: number,
   headers: Record<string, string>,
@@ -120,24 +155,7 @@ async function fetchInstallationRepositories(
 
   if (process.env.GITHUB_APP_ID && process.env.GITHUB_PRIVATE_KEY) {
     try {
-      const octokit = createInstallationOctokit(installationId);
-      const repos =
-        typeof octokit.paginate === "function"
-          ? await octokit.paginate(
-              octokit.apps.listReposAccessibleToInstallation,
-              { per_page: 100 },
-            )
-          : (
-              await octokit.apps.listReposAccessibleToInstallation({
-                per_page: 100,
-              })
-            ).data.repositories;
-
-      return repos.map((repo) => ({
-        id: repo.id,
-        full_name: repo.full_name,
-        private: repo.private,
-      }));
+      return await listReposViaAppInstallation(installationId);
     } catch {
       return [];
     }
@@ -146,6 +164,10 @@ async function fetchInstallationRepositories(
   return [];
 }
 
+/**
+ * Fallback installation discovery using the GitHub App JWT when a user's OAuth
+ * token is missing or cannot list installations directly.
+ */
 export async function fetchInstallationsFromGitHubAppForUser(
   username: string,
 ): Promise<GitHubUserInstallation[]> {
@@ -159,19 +181,7 @@ export async function fetchInstallationsFromGitHubAppForUser(
       username,
     });
 
-    const instOctokit = createInstallationOctokit(inst.id);
-    const repos =
-      typeof instOctokit.paginate === "function"
-        ? await instOctokit.paginate(
-            instOctokit.apps.listReposAccessibleToInstallation,
-            { per_page: 100 },
-          )
-        : (
-            await instOctokit.apps.listReposAccessibleToInstallation({
-              per_page: 100,
-            })
-          ).data.repositories;
-
+    const repositories = await listReposViaAppInstallation(inst.id);
     const account = inst.account as {
       id?: number;
       login?: string;
@@ -190,11 +200,7 @@ export async function fetchInstallationsFromGitHubAppForUser(
         repository_selection:
           inst.repository_selection === "all" ? "all" : "selected",
         suspended_at: inst.suspended_at ?? null,
-        repositories: repos.map((repo) => ({
-          id: repo.id,
-          full_name: repo.full_name,
-          private: repo.private,
-        })),
+        repositories,
       },
     ];
   } catch {
@@ -202,6 +208,7 @@ export async function fetchInstallationsFromGitHubAppForUser(
   }
 }
 
+/** Creates the GitHub OAuth & installation discovery client used by `/api/auth` and sync routes. */
 export function createGitHubOAuthClient(config?: {
   clientId?: string;
   clientSecret?: string;
@@ -264,6 +271,7 @@ export function createGitHubOAuthClient(config?: {
             client_secret: clientSecret,
             code,
           }),
+          signal: AbortSignal.timeout(GITHUB_API_TIMEOUT_MS),
         },
       );
 
@@ -297,7 +305,10 @@ export function createGitHubOAuthClient(config?: {
       const headers = buildGitHubHeaders(accessToken);
 
       const [userRes, installations] = await Promise.all([
-        fetch("https://api.github.com/user", { headers }),
+        fetch("https://api.github.com/user", {
+          headers,
+          signal: AbortSignal.timeout(GITHUB_API_TIMEOUT_MS),
+        }),
         fetchInstallationsWithRepos(accessToken),
       ]);
 

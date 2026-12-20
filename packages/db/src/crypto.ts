@@ -3,6 +3,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 12;
 
+/** Derives a fixed 32-byte AES-256 key from `ENCRYPTION_SECRET` via SHA-256. */
 function deriveKey(secret: string): Buffer {
   if (!secret) {
     throw new Error("Missing ENCRYPTION_SECRET for AES-256-GCM key derivation");
@@ -10,6 +11,10 @@ function deriveKey(secret: string): Buffer {
   return createHash("sha256").update(secret, "utf8").digest();
 }
 
+/**
+ * Encrypts sensitive user credentials (GitHub OAuth tokens, BYOK Gemini keys)
+ * using AES-256-GCM and encodes them as `iv:authTag:ciphertext` (base64).
+ */
 export function encryptSecret(
   plaintext: string,
   secret: string = process.env.ENCRYPTION_SECRET ?? "",
@@ -30,6 +35,7 @@ export function encryptSecret(
   ].join(":");
 }
 
+/** Decrypts and authenticates an `iv:authTag:ciphertext` secret created by `encryptSecret`. */
 export function decryptSecret(
   payload: string,
   secret: string = process.env.ENCRYPTION_SECRET ?? "",

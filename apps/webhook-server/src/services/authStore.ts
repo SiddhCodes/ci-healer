@@ -8,7 +8,6 @@ import {
 } from "@ci-healer/db";
 import type {
   AuthMeResponseDto,
-  InstallationDto,
   UserProfileDto,
 } from "@ci-healer/shared";
 import type { Types } from "mongoose";
@@ -17,6 +16,7 @@ import {
   type GitHubOAuthUser,
   type GitHubUserInstallation,
 } from "./githubOAuth.js";
+import { toInstallationDto } from "./installationStore.js";
 
 export interface AuthStore {
   upsertUserAndLinkInstallations(params: {
@@ -215,25 +215,7 @@ export function createMongoAuthStore(): AuthStore {
         .sort({ accountLogin: 1 })
         .lean();
 
-      const installations: InstallationDto[] = installationDocs.map((doc) => ({
-        installationId: doc.installationId,
-        accountLogin: doc.accountLogin,
-        accountType: doc.accountType,
-        ownerGithubId: doc.ownerGithubId ?? null,
-        repositorySelection: doc.repositorySelection,
-        repositories: doc.repositories.map((repo) => ({
-          id: repo.id,
-          fullName: repo.fullName,
-          private: repo.private,
-        })),
-        suspendedAt: doc.suspendedAt ? doc.suspendedAt.toISOString() : null,
-        settings: {
-          autoDraftPr: doc.settings?.autoDraftPr ?? true,
-          protectedPaths:
-            doc.settings?.protectedPaths ?? [...DEFAULT_PROTECTED_PATHS],
-          allowedCategories: doc.settings?.allowedCategories ?? [],
-        },
-      }));
+      const installations = installationDocs.map(toInstallationDto);
 
       return {
         user: toUserProfileDto(userDoc),
@@ -245,11 +227,22 @@ export function createMongoAuthStore(): AuthStore {
       userId: string,
       encryptedGeminiKey: string,
     ): Promise<{ hasCustomKey: true; plan: "byok" }> {
+      const current = await User.findById(userId)
+        .select("plan previousPlan")
+        .lean();
+
+      // Preserve the user's underlying tier ("free" | "pro") so deleting BYOK restores it.
+      const previousPlan =
+        current?.plan === "pro" || current?.plan === "free"
+          ? current.plan
+          : current?.previousPlan;
+
       await User.findByIdAndUpdate(userId, {
         $set: {
           encryptedGeminiKey,
           hasCustomKey: true,
           plan: "byok",
+          ...(previousPlan ? { previousPlan } : {}),
         },
       });
       return { hasCustomKey: true, plan: "byok" };
@@ -258,12 +251,16 @@ export function createMongoAuthStore(): AuthStore {
     async removeByokKey(
       userId: string,
     ): Promise<{ hasCustomKey: false; plan: "free" | "pro" }> {
-      const current = await User.findById(userId).select("plan").lean();
+      const current = await User.findById(userId)
+        .select("plan previousPlan")
+        .lean();
       const nextPlan: "free" | "pro" =
-        current?.plan === "pro" ? "pro" : "free";
+        current?.previousPlan === "pro" || current?.plan === "pro"
+          ? "pro"
+          : "free";
 
       await User.findByIdAndUpdate(userId, {
-        $unset: { encryptedGeminiKey: 1 },
+        $unset: { encryptedGeminiKey: 1, previousPlan: 1 },
         $set: {
           hasCustomKey: false,
           plan: nextPlan,

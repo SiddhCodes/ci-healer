@@ -20,7 +20,8 @@ export interface InstallationStore {
   ): Promise<InstallationDto | null>;
 }
 
-function toInstallationDto(doc: IInstallation): InstallationDto {
+/** Maps a Mongoose `Installation` document to the public API DTO with safe defaults. */
+export function toInstallationDto(doc: IInstallation): InstallationDto {
   return {
     installationId: doc.installationId,
     accountLogin: doc.accountLogin,

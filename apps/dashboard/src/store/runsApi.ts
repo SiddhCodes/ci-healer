@@ -187,15 +187,8 @@ export const runsApi = baseApi.injectEndpoints({
           try {
             await cacheDataLoaded;
 
+            // Subscribe via shared reference-counted EventSource to stream live worker updates.
             unsubscribe = subscribeToDiagnosisEvents((payload) => {
-              if (
-                arg?.repoFullName &&
-                arg.repoFullName !== "all" &&
-                payload.repoFullName !== arg.repoFullName
-              ) {
-                return;
-              }
-
               updateCachedData((draft) => {
                 applyDiagnosisStreamEventToRunsCache(draft, payload, arg);
               });

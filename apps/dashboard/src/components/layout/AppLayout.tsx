@@ -59,8 +59,13 @@ export function AppLayout() {
   }, [instData, me]);
 
   const handleLogout = async () => {
-    await logout();
-    navigate("/");
+    try {
+      await logout().unwrap();
+    } catch {
+      // Navigate back to landing even if the session was already invalidated.
+    } finally {
+      navigate("/");
+    }
   };
 
   if (isMeLoading) {

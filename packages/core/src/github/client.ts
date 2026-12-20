@@ -38,11 +38,15 @@ export interface CommitAndPrContext {
   prFiles: ChangedFileDiff[];
 }
 
+/** Normalizes escaped `\n` sequences commonly found in env-stored PEM private keys. */
 export function normalizePrivateKey(privateKey: string): string {
   return privateKey.replace(/\\n/g, "\n").trim();
 }
 
-export function createAppOctokit(config: GitHubAppConfig = {}): Octokit {
+function resolveGitHubAppConfig(config: GitHubAppConfig = {}): {
+  appId: string;
+  privateKey: string;
+} {
   const appId = config.appId ?? process.env.GITHUB_APP_ID;
   const rawPrivateKey = config.privateKey ?? process.env.GITHUB_PRIVATE_KEY;
 
@@ -53,39 +57,39 @@ export function createAppOctokit(config: GitHubAppConfig = {}): Octokit {
     throw new Error("Missing required GITHUB_PRIVATE_KEY configuration");
   }
 
+  return {
+    appId,
+    privateKey: normalizePrivateKey(rawPrivateKey),
+  };
+}
+
+/** Creates an Octokit client authenticated as the GitHub App itself (JWT). */
+export function createAppOctokit(config: GitHubAppConfig = {}): Octokit {
+  const { appId, privateKey } = resolveGitHubAppConfig(config);
+
   return new Octokit({
     authStrategy: createAppAuth,
-    auth: {
-      appId,
-      privateKey: normalizePrivateKey(rawPrivateKey),
-    },
+    auth: { appId, privateKey },
   });
 }
 
+/** Creates an Octokit client authenticated for a specific GitHub App installation. */
 export function createInstallationOctokit(
   installationId: number,
   config: GitHubAppConfig = {},
 ): Octokit {
-  const appId = config.appId ?? process.env.GITHUB_APP_ID;
-  const rawPrivateKey = config.privateKey ?? process.env.GITHUB_PRIVATE_KEY;
-
-  if (!appId) {
-    throw new Error("Missing required GITHUB_APP_ID configuration");
-  }
-  if (!rawPrivateKey) {
-    throw new Error("Missing required GITHUB_PRIVATE_KEY configuration");
-  }
+  const { appId, privateKey } = resolveGitHubAppConfig(config);
 
   return new Octokit({
     authStrategy: createAppAuth,
-    auth: {
-      appId,
-      privateKey: normalizePrivateKey(rawPrivateKey),
-      installationId,
-    },
+    auth: { appId, privateKey, installationId },
   });
 }
 
+/**
+ * Creates an installation-scoped Octokit backed by Redis token caching (50-min TTL
+ * vs GitHub's 60-min expiration) so worker jobs avoid redundant JWT exchanges.
+ */
 export async function createCachedInstallationOctokit(
   installationId: number,
   tokenCache?: InstallationTokenCache,
@@ -101,19 +105,10 @@ export async function createCachedInstallationOctokit(
     return new Octokit({ auth: cachedToken });
   }
 
-  const appId = config.appId ?? process.env.GITHUB_APP_ID;
-  const rawPrivateKey = config.privateKey ?? process.env.GITHUB_PRIVATE_KEY;
-
-  if (!appId) {
-    throw new Error("Missing required GITHUB_APP_ID configuration");
-  }
-  if (!rawPrivateKey) {
-    throw new Error("Missing required GITHUB_PRIVATE_KEY configuration");
-  }
-
+  const { appId, privateKey } = resolveGitHubAppConfig(config);
   const auth = createAppAuth({
     appId,
-    privateKey: normalizePrivateKey(rawPrivateKey),
+    privateKey,
     installationId,
   });
 

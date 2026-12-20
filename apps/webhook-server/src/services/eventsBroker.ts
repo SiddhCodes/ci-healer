@@ -1,5 +1,5 @@
+import { formatSafeLog, getInstallationEventsChannel } from "@ci-healer/shared";
 import type { Redis } from "@ci-healer/db";
-import { getInstallationEventsChannel } from "@ci-healer/shared";
 
 export interface EventStreamBroker {
   subscribe(
@@ -9,16 +9,30 @@ export interface EventStreamBroker {
   close?(): Promise<void>;
 }
 
+/**
+ * Multiplexes Redis Pub/Sub installation channels across active SSE HTTP clients.
+ * Uses a single dedicated duplicated Redis connection in subscriber mode so
+ * hundreds of connected dashboards do not open hundreds of Redis connections.
+ */
 export function createRedisEventStreamBroker(
   baseRedisClient: Redis,
 ): EventStreamBroker {
   const subscriber = baseRedisClient.duplicate();
   const listenersByChannel = new Map<string, Set<(msg: string) => void>>();
 
+  // Prevent unhandled EventEmitter errors on temporary Redis connection blips.
+  subscriber.on("error", (err) => {
+    console.error(
+      formatSafeLog("error", "events_broker.redis_subscriber_error", {
+        error: err.message,
+      }),
+    );
+  });
+
   subscriber.on("message", (channel, message) => {
     const listeners = listenersByChannel.get(channel);
     if (!listeners) return;
-    for (const listener of listeners) {
+    for (const listener of [...listeners]) {
       listener(message);
     }
   });

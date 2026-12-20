@@ -1,7 +1,9 @@
 import { z } from "zod";
 
+/** BullMQ queue name shared by webhook-server (producer) and worker (consumer). */
 export const CI_DIAGNOSIS_QUEUE_NAME = "ci-diagnosis" as const;
 
+/** Normalized failure taxonomy used for Gemini classification, guardrails, and analytics. */
 export const FailureCategoryEnum = z.enum([
   "type_error",
   "test_assertion",
@@ -13,6 +15,7 @@ export const FailureCategoryEnum = z.enum([
 
 export type FailureCategory = z.infer<typeof FailureCategoryEnum>;
 
+/** Payload enqueued into BullMQ when a GitHub Actions `workflow_run` fails. */
 export const CiDiagnosisJobSchema = z.object({
   installationId: z.number().int().positive(),
   repoOwner: z.string().min(1),
@@ -29,6 +32,7 @@ export const CiDiagnosisJobSchema = z.object({
 
 export type CiDiagnosisJob = z.infer<typeof CiDiagnosisJobSchema>;
 
+/** Exact substring replacement suggested by Gemini for a single source file. */
 export const DiagnosisPatchSchema = z.object({
   filePath: z.string().min(1),
   originalSnippet: z.string(),
@@ -38,6 +42,7 @@ export const DiagnosisPatchSchema = z.object({
 
 export type DiagnosisPatch = z.infer<typeof DiagnosisPatchSchema>;
 
+/** Structured Gemini diagnosis output validated against JSON schema constraints. */
 export const DiagnosisResultSchema = z.object({
   failureCategory: FailureCategoryEnum,
   rootCauseTitle: z.string().min(1).max(100),
@@ -49,6 +54,7 @@ export const DiagnosisResultSchema = z.object({
 
 export type DiagnosisResult = z.infer<typeof DiagnosisResultSchema>;
 
+/** Optional per-repository `.ci-healer.yml` configuration read at `headSha`. */
 export const RepoCiHealerConfigSchema = z.object({
   enabled: z.boolean().default(true),
   branches: z.array(z.string().min(1)).default([]),
@@ -59,6 +65,7 @@ export const RepoCiHealerConfigSchema = z.object({
 
 export type RepoCiHealerConfig = z.infer<typeof RepoCiHealerConfigSchema>;
 
+/** Lifecycle stages streamed from worker -> Redis Pub/Sub -> SSE -> dashboard. */
 export const DiagnosisStreamStageSchema = z.enum([
   "queued",
   "processing",
@@ -70,6 +77,7 @@ export const DiagnosisStreamStageSchema = z.enum([
 
 export type DiagnosisStreamStage = z.infer<typeof DiagnosisStreamStageSchema>;
 
+/** Returns the tenant-scoped Redis Pub/Sub channel for a GitHub App installation. */
 export function getInstallationEventsChannel(installationId: number): string {
   return `ci-healer:events:${installationId}`;
 }

@@ -37,6 +37,7 @@ export interface PostDiagnosisCommentResult {
   updated: boolean;
 }
 
+/** Hidden HTML marker embedded in GitHub comments to make updates idempotent across retries. */
 export function buildDiagnosisCommentMarker(workflowRunId: number): string {
   return `<!-- ci-healer-run:${workflowRunId} -->`;
 }
@@ -58,6 +59,7 @@ function escapeCodeFence(content: string): string {
   return content.replace(/```/g, "``\\`");
 }
 
+/** Builds the Markdown diagnosis report posted to PRs or commit comments. */
 export function formatDiagnosisComment(
   input: FormatDiagnosisCommentInput,
 ): string {
@@ -148,6 +150,7 @@ export function formatDiagnosisComment(
   return lines.join("\n");
 }
 
+/** Finds an existing PR comment containing the run's HTML idempotency marker. */
 export async function findDiagnosisCommentId(
   octokit: Octokit,
   owner: string,
@@ -183,6 +186,54 @@ export async function findDiagnosisCommentId(
   return existingComments.find((comment) => comment.body?.includes(marker))?.id;
 }
 
+/** Finds an existing commit comment containing the run's HTML idempotency marker. */
+export async function findCommitDiagnosisCommentId(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  commitSha: string,
+  marker: string,
+): Promise<number | undefined> {
+  if (typeof octokit.repos?.listCommentsForCommit !== "function") {
+    return undefined;
+  }
+
+  if (typeof octokit.paginate?.iterator === "function") {
+    const iterator = octokit.paginate.iterator(
+      octokit.repos.listCommentsForCommit,
+      {
+        owner,
+        repo,
+        commit_sha: commitSha,
+        per_page: 100,
+      },
+    );
+    for await (const page of iterator) {
+      const match = page.data.find((comment) =>
+        comment.body?.includes(marker),
+      );
+      if (match) {
+        return match.id;
+      }
+    }
+    return undefined;
+  }
+
+  const { data: existingComments } = await octokit.repos.listCommentsForCommit({
+    owner,
+    repo,
+    commit_sha: commitSha,
+    per_page: 100,
+  });
+
+  return existingComments.find((comment) => comment.body?.includes(marker))?.id;
+}
+
+/**
+ * Posts or updates the CI-Healer diagnosis comment on the pull request (when `prNumber`
+ * is known) or directly on the failing commit (`prNumber === null`), deduplicating
+ * across BullMQ job retries via an embedded HTML comment marker.
+ */
 export async function postDiagnosisComment(
   octokit: Octokit,
   params: PostDiagnosisCommentParams,
@@ -225,6 +276,33 @@ export async function postDiagnosisComment(
       commentId: createdComment.id,
       commentUrl: createdComment.html_url,
       updated: false,
+    };
+  }
+
+  const existingCommitCommentId = await findCommitDiagnosisCommentId(
+    octokit,
+    params.owner,
+    params.repo,
+    params.headSha,
+    marker,
+  );
+
+  if (
+    existingCommitCommentId !== undefined &&
+    typeof octokit.repos?.updateCommitComment === "function"
+  ) {
+    const { data: updatedCommitComment } =
+      await octokit.repos.updateCommitComment({
+        owner: params.owner,
+        repo: params.repo,
+        comment_id: existingCommitCommentId,
+        body,
+      });
+
+    return {
+      commentId: updatedCommitComment.id,
+      commentUrl: updatedCommitComment.html_url,
+      updated: true,
     };
   }
 

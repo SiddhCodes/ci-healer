@@ -115,7 +115,10 @@ describe("quota check, idempotent charge, and rollback", () => {
       redisClient: redis,
     });
 
-    expect(first).toEqual({ charged: true });
+    expect(first).toEqual({
+      charged: true,
+      chargedMonthKey: expect.stringMatching(/^\d{4}-\d{2}$/),
+    });
     expect(retry).toEqual({ charged: false, alreadyCharged: true });
     expect(findOneAndUpdateSpy).toHaveBeenCalledTimes(1);
   });
@@ -217,6 +220,38 @@ describe("quota check, idempotent charge, and rollback", () => {
     expect(res.status).toBe("completed");
     expect(diagnoseMock).not.toHaveBeenCalled();
     expect(consumeMock).not.toHaveBeenCalled();
+  });
+
+  it("rolls back the exact charged UTC month key without decrementing a rolled-over month in Mongo", async () => {
+    const redis = createInMemoryQuotaRedis();
+    redis.store.set("quota:user:gh-1:1999-12", "4");
+    redis.store.set("quota:charged:job-rollover", "1");
+
+    const updateOneSpy = vi
+      .spyOn(User, "updateOne")
+      .mockResolvedValue({} as never);
+
+    const policy = {
+      allowed: true,
+      userGithubId: "gh-1",
+      userPlan: "free" as const,
+      monthlyLimit: 20,
+      installationSettings: {
+        autoDraftPr: true,
+        protectedPaths: [],
+        allowedCategories: [],
+      },
+    };
+
+    await rollbackTenantQuota(policy, {
+      chargeKey: "job-rollover",
+      chargedMonthKey: "1999-12",
+      redisClient: redis,
+    });
+
+    expect(updateOneSpy).not.toHaveBeenCalled();
+    expect(redis.store.get("quota:user:gh-1:1999-12")).toBe("3");
+    expect(redis.store.get("quota:charged:job-rollover")).toBeUndefined();
   });
 
   it("compensates both Mongo and Redis on rollbackTenantQuota", async () => {

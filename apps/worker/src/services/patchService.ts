@@ -22,6 +22,12 @@ export interface PublishFixResult {
   draftPrUrl?: string;
 }
 
+/**
+ * Publishes the diagnosis result back to GitHub and MongoDB:
+ * 1. Always posts (or updates) an idempotent Markdown diagnosis comment.
+ * 2. Opens a Draft Fix PR only if confidence >= 0.85 and all source-only guardrails pass.
+ * 3. Persists the `DiagnosisReport` and transitions `WorkflowRunRecord` to its terminal status.
+ */
 export async function publishDiagnosisAndFix(params: {
   octokit: InstallationOctokit;
   runRecordId: Types.ObjectId;

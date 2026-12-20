@@ -1,4 +1,4 @@
-import type { RunListItemDto } from "@ci-healer/shared";
+import type { InstallationDto, RunListItemDto } from "@ci-healer/shared";
 import { Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext, useSearchParams } from "react-router";
@@ -25,6 +25,50 @@ const SEARCH_DEBOUNCE_MS = 300;
 const ACTIVE_RUN_POLL_INTERVAL_MS = 15_000;
 const OVERVIEW_PAGE_LIMIT = 20;
 const RUNS_TAB_PAGE_LIMIT = 50;
+
+/** Deduplicates connected repositories across all GitHub App installations. */
+function collectUniqueRepos(
+  installations: InstallationDto[] = [],
+): ConnectedRepoItem[] {
+  const list: ConnectedRepoItem[] = [];
+  const seen = new Set<string>();
+  for (const inst of installations) {
+    for (const repo of inst.repositories) {
+      if (seen.has(repo.fullName)) continue;
+      seen.add(repo.fullName);
+      const [owner = "", name = repo.fullName] = repo.fullName.split("/");
+      list.push({ id: repo.id, fullName: repo.fullName, owner, name });
+    }
+  }
+  return list;
+}
+
+/** Picks the most representative recent run per repository (preferring `pr_opened` over bot branches). */
+function selectLatestRunByRepo(
+  runs: RunListItemDto[],
+): Map<string, RunListItemDto> {
+  const grouped = new Map<string, RunListItemDto[]>();
+  for (const run of runs) {
+    const bucket = grouped.get(run.repoFullName) ?? [];
+    bucket.push(run);
+    grouped.set(run.repoFullName, bucket);
+  }
+
+  const map = new Map<string, RunListItemDto>();
+  for (const [repoFullName, repoRuns] of grouped) {
+    const nonBotRuns = repoRuns.filter(
+      (run) => !run.headBranch.startsWith("ci-healer/fix-"),
+    );
+    const candidates = nonBotRuns.length > 0 ? nonBotRuns : repoRuns;
+    const prOpenedRun = candidates.find((run) => run.status === "pr_opened");
+    if (prOpenedRun) {
+      map.set(repoFullName, prOpenedRun);
+    } else if (candidates[0]) {
+      map.set(repoFullName, candidates[0]);
+    }
+  }
+  return map;
+}
 
 export function DashboardPage() {
   const { selectedRepo, setSelectedRepo, hasActiveRuns } =
@@ -71,45 +115,14 @@ export function DashboardPage() {
   }, []);
   useKeyboardShortcut("/", focusToolbarSearch);
 
-  const allRepos = useMemo(() => {
-    const list: ConnectedRepoItem[] = [];
-    const seen = new Set<string>();
-    for (const inst of installationsData?.installations ?? []) {
-      for (const repo of inst.repositories) {
-        if (seen.has(repo.fullName)) continue;
-        seen.add(repo.fullName);
-        const [owner = "", name = repo.fullName] = repo.fullName.split("/");
-        list.push({ id: repo.id, fullName: repo.fullName, owner, name });
-      }
-    }
-    return list;
-  }, [installationsData]);
+  const allRepos = useMemo(
+    () => collectUniqueRepos(installationsData?.installations),
+    [installationsData],
+  );
 
   const runs = runsData?.runs ?? [];
 
-  const latestRunByRepo = useMemo(() => {
-    const grouped = new Map<string, RunListItemDto[]>();
-    for (const run of runs) {
-      const bucket = grouped.get(run.repoFullName) ?? [];
-      bucket.push(run);
-      grouped.set(run.repoFullName, bucket);
-    }
-
-    const map = new Map<string, RunListItemDto>();
-    for (const [repoFullName, repoRuns] of grouped) {
-      const nonBotRuns = repoRuns.filter(
-        (run) => !run.headBranch.startsWith("ci-healer/fix-"),
-      );
-      const candidates = nonBotRuns.length > 0 ? nonBotRuns : repoRuns;
-      const prOpenedRun = candidates.find((run) => run.status === "pr_opened");
-      if (prOpenedRun) {
-        map.set(repoFullName, prOpenedRun);
-      } else if (candidates[0]) {
-        map.set(repoFullName, candidates[0]);
-      }
-    }
-    return map;
-  }, [runs]);
+  const latestRunByRepo = useMemo(() => selectLatestRunByRepo(runs), [runs]);
 
   const filteredRepos = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

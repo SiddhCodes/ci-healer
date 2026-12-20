@@ -15,6 +15,11 @@ export interface ExtractedDiagnosisContext {
   contextSummary: IWorkflowRunContextSummary;
 }
 
+/**
+ * Gathers grounded CI context for Gemini:
+ * downloads failed job logs, sanitizes boilerplate, extracts referenced stack frames,
+ * and fetches the relevant source snippets alongside commit/PR diffs in parallel.
+ */
 export async function extractDiagnosisContext(
   octokit: InstallationOctokit,
   jobData: CiDiagnosisJob,

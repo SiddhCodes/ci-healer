@@ -181,6 +181,55 @@ describe("postComment", () => {
     });
   });
 
+  it("updates an existing commit comment when prNumber is null and marker already exists", async () => {
+    const marker = buildDiagnosisCommentMarker(555666);
+    const listCommentsForCommit = vi.fn().mockResolvedValue({
+      data: [{ id: 101, body: `Previous commit diagnosis\n${marker}` }],
+    });
+    const updateCommitComment = vi.fn().mockResolvedValue({
+      data: {
+        id: 101,
+        html_url: "https://github.com/acme/ci-healer/commit/abc1234#commitcomment-101",
+      },
+    });
+    const createCommitComment = vi.fn();
+
+    const mockOctokit = {
+      repos: {
+        listCommentsForCommit,
+        updateCommitComment,
+        createCommitComment,
+      },
+    } as unknown as Octokit;
+
+    const result = await postDiagnosisComment(mockOctokit, {
+      owner: "acme",
+      repo: "ci-healer",
+      prNumber: null,
+      headSha: "abc1234def5678",
+      workflowRunId: 555666,
+      workflowName: "CI",
+      htmlUrl: "https://github.com/acme/ci-healer/actions/runs/555666",
+      diagnosis: sampleDiagnosis,
+      sanitizedJobs: sampleJobs,
+    });
+
+    expect(updateCommitComment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        owner: "acme",
+        repo: "ci-healer",
+        comment_id: 101,
+      }),
+    );
+    expect(createCommitComment).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      commentId: 101,
+      commentUrl:
+        "https://github.com/acme/ci-healer/commit/abc1234#commitcomment-101",
+      updated: true,
+    });
+  });
+
   it("paginates PR comments via octokit.paginate.iterator and stops early once marker is found", async () => {
     const marker = buildDiagnosisCommentMarker(555666);
     let pagesRead = 0;
