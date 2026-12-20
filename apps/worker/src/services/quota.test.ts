@@ -341,4 +341,36 @@ describe("quota check, idempotent charge, and rollback", () => {
       expect.stringContaining('"installationId":303'),
     );
   });
+
+  it("normalizes legacy non-BYOK user plans to 'free' with 20/month limit", async () => {
+    const redis = createInMemoryQuotaRedis();
+    vi.spyOn(Installation, "findOne").mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        installationId: 404,
+        accountLogin: "legacy-org",
+        ownerGithubId: "gh-legacy",
+        suspendedAt: null,
+        settings: {
+          autoDraftPr: true,
+          protectedPaths: [".env*"],
+          allowedCategories: [],
+        },
+      }),
+    } as never);
+    vi.spyOn(User, "findOne").mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        githubId: "gh-legacy",
+        plan: "pro",
+        hasCustomKey: false,
+        monthlyHealsUsed: 20,
+        quotaResetAt: new Date(Date.now() + 86_400_000),
+      }),
+    } as never);
+
+    const policy = await checkTenantPolicyAndQuota(404, { redisClient: redis });
+
+    expect(policy.allowed).toBe(false);
+    expect(policy.userPlan).toBe("free");
+    expect(policy.monthlyLimit).toBe(20);
+  });
 });

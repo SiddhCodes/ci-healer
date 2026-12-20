@@ -135,7 +135,7 @@ export interface UserProfileDto {
   username: string;
   email: string | null;
   avatarUrl: string | null;
-  plan: "free" | "byok" | "pro";
+  plan: "free" | "byok";
   hasCustomKey: boolean;
   monthlyHealsUsed: number;
   monthlyQuotaLimit: number | null;

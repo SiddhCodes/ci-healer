@@ -102,7 +102,7 @@ export function Sidebar({
             {user.username}
           </span>
           <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-[#f2f2f2] px-2 text-[12px] font-medium text-[#4d4d4d]">
-            {user.plan === "byok" ? "BYOK" : user.plan === "pro" ? "Pro" : "Free"}
+            {user.plan === "byok" || user.hasCustomKey ? "BYOK" : "Free"}
           </span>
         </Link>
       </div>
@@ -166,7 +166,7 @@ export function Sidebar({
       </div>
 
       {/* Bottom Pinned BYOK Card */}
-      {!byokDismissed ? (
+      {!byokDismissed && user.plan !== "byok" && !user.hasCustomKey ? (
         <div className="px-3 pb-3">
           <div className="relative rounded-[8px] border border-[#ebebeb] bg-[#ffffff] p-3">
             <button

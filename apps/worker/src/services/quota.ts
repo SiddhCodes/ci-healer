@@ -159,7 +159,9 @@ export async function checkTenantPolicyAndQuota(
     effectiveUsed = 0;
   }
 
-  const limit = PLAN_MONTHLY_QUOTAS[user.plan];
+  const effectivePlan: UserPlan =
+    user.hasCustomKey || user.plan === "byok" ? "byok" : "free";
+  const limit = PLAN_MONTHLY_QUOTAS[effectivePlan];
   let decryptedApiKey: string | undefined;
 
   if (user.hasCustomKey && user.encryptedGeminiKey) {
@@ -185,10 +187,10 @@ export async function checkTenantPolicyAndQuota(
     if (Math.max(effectiveUsed, redisUsed) >= limit) {
       return {
         allowed: false,
-        reason: `Monthly diagnosis quota (${limit}) exceeded for plan '${user.plan}'`,
+        reason: `Monthly diagnosis quota (${limit}) exceeded for plan '${effectivePlan}'`,
         ownerLogin: installation.accountLogin,
         userGithubId: user.githubId,
-        userPlan: user.plan,
+        userPlan: effectivePlan,
         monthlyLimit: limit,
         installationSettings,
       };
@@ -200,7 +202,7 @@ export async function checkTenantPolicyAndQuota(
     geminiApiKey: decryptedApiKey,
     ownerLogin: installation.accountLogin,
     userGithubId: user.githubId,
-    userPlan: user.plan,
+    userPlan: effectivePlan,
     monthlyLimit: Number.isFinite(limit) ? limit : null,
     installationSettings,
   };
@@ -333,7 +335,7 @@ export async function rollbackTenantQuota(
   );
   const lockKey = getChargeLockKey(options.chargeKey);
 
-  // Only roll back Mongo's current-month counter if we are still in the same UTC billing month.
+  // Only roll back Mongo's current-month counter if we are still in the same UTC month.
   if (targetMonthKey === currentMonthKey) {
     await User.updateOne(
       {

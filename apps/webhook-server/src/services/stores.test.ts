@@ -1,27 +1,14 @@
-import { User, WorkflowRunRecord } from "@ci-healer/db";
+import { Installation, User, WorkflowRunRecord } from "@ci-healer/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMongoAuthStore } from "./authStore.js";
 import { createMongoRunsStore } from "./runsStore.js";
 
-describe("createMongoAuthStore BYOK plan restoration", () => {
+describe("createMongoAuthStore BYOK plan and quota behavior", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("saves previousPlan='pro' when activating BYOK and restores 'pro' on removal", async () => {
-    const findByIdSpy = vi
-      .spyOn(User, "findById")
-      .mockReturnValueOnce({
-        select: vi.fn().mockReturnValue({
-          lean: vi.fn().mockResolvedValue({ plan: "pro" }),
-        }),
-      } as never)
-      .mockReturnValueOnce({
-        select: vi.fn().mockReturnValue({
-          lean: vi.fn().mockResolvedValue({ plan: "byok", previousPlan: "pro" }),
-        }),
-      } as never);
-
+  it("activates 'byok' on saveByokKey and restores 'free' on removeByokKey", async () => {
     const updateSpy = vi
       .spyOn(User, "findByIdAndUpdate")
       .mockResolvedValue({} as never);
@@ -30,46 +17,71 @@ describe("createMongoAuthStore BYOK plan restoration", () => {
     const saved = await store.saveByokKey("user-1", "enc-key");
     expect(saved).toEqual({ hasCustomKey: true, plan: "byok" });
     expect(updateSpy).toHaveBeenNthCalledWith(1, "user-1", {
+      $unset: { previousPlan: 1 },
       $set: {
         encryptedGeminiKey: "enc-key",
         hasCustomKey: true,
         plan: "byok",
-        previousPlan: "pro",
       },
     });
 
     const removed = await store.removeByokKey("user-1");
-    expect(removed).toEqual({ hasCustomKey: false, plan: "pro" });
-    expect(updateSpy).toHaveBeenNthCalledWith(2, "user-1", {
-      $unset: { encryptedGeminiKey: 1, previousPlan: 1 },
-      $set: {
-        hasCustomKey: false,
-        plan: "pro",
-      },
-    });
-    expect(findByIdSpy).toHaveBeenCalledTimes(2);
-  });
-
-  it("defaults back to 'free' when no prior 'pro' plan was recorded", async () => {
-    vi.spyOn(User, "findById").mockReturnValue({
-      select: vi.fn().mockReturnValue({
-        lean: vi.fn().mockResolvedValue({ plan: "byok", previousPlan: "free" }),
-      }),
-    } as never);
-    const updateSpy = vi
-      .spyOn(User, "findByIdAndUpdate")
-      .mockResolvedValue({} as never);
-
-    const store = createMongoAuthStore();
-    const removed = await store.removeByokKey("user-2");
-
     expect(removed).toEqual({ hasCustomKey: false, plan: "free" });
-    expect(updateSpy).toHaveBeenCalledWith("user-2", {
+    expect(updateSpy).toHaveBeenNthCalledWith(2, "user-1", {
       $unset: { encryptedGeminiKey: 1, previousPlan: 1 },
       $set: {
         hasCustomKey: false,
         plan: "free",
       },
+    });
+  });
+
+  it("resets expired monthly quota in getMe and normalizes legacy plans to free", async () => {
+    const pastReset = new Date("2020-01-01T00:00:00.000Z");
+    const nextReset = new Date("2027-01-01T00:00:00.000Z");
+
+    vi.spyOn(User, "findById").mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        _id: { toString: () => "user-1" },
+        githubId: "gh-1",
+        username: "octocat",
+        plan: "pro",
+        hasCustomKey: false,
+        monthlyHealsUsed: 18,
+        quotaResetAt: pastReset,
+      }),
+    } as never);
+
+    const resetUpdateSpy = vi
+      .spyOn(User, "findOneAndUpdate")
+      .mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          _id: { toString: () => "user-1" },
+          githubId: "gh-1",
+          username: "octocat",
+          plan: "pro",
+          hasCustomKey: false,
+          monthlyHealsUsed: 0,
+          quotaResetAt: nextReset,
+        }),
+      } as never);
+
+    vi.spyOn(Installation, "find").mockReturnValue({
+      sort: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue([]),
+      }),
+    } as never);
+
+    const store = createMongoAuthStore();
+    const me = await store.getMe("user-1", []);
+
+    expect(resetUpdateSpy).toHaveBeenCalledTimes(1);
+    expect(me?.user).toMatchObject({
+      plan: "free",
+      hasCustomKey: false,
+      monthlyHealsUsed: 0,
+      monthlyQuotaLimit: 20,
+      quotaResetAt: nextReset.toISOString(),
     });
   });
 });

@@ -45,20 +45,31 @@ export interface AuthStore {
   ): Promise<{ hasCustomKey: true; plan: "byok" }>;
   removeByokKey(
     userId: string,
-  ): Promise<{ hasCustomKey: false; plan: "free" | "pro" }>;
+  ): Promise<{ hasCustomKey: false; plan: "free" }>;
+}
+
+function nextQuotaResetDate(now: Date): Date {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+}
+
+function resolveUserPlan(
+  doc: Pick<IUser, "plan" | "hasCustomKey">,
+): "free" | "byok" {
+  return doc.hasCustomKey || doc.plan === "byok" ? "byok" : "free";
 }
 
 function toUserProfileDto(
   doc: IUser & { _id: { toString(): string } },
 ): UserProfileDto {
-  const limit = PLAN_MONTHLY_QUOTAS[doc.plan];
+  const plan = resolveUserPlan(doc);
+  const limit = PLAN_MONTHLY_QUOTAS[plan];
   return {
     id: doc._id.toString(),
     githubId: doc.githubId,
     username: doc.username,
     email: doc.email ?? null,
     avatarUrl: doc.avatarUrl ?? null,
-    plan: doc.plan,
+    plan,
     hasCustomKey: doc.hasCustomKey,
     monthlyHealsUsed: doc.monthlyHealsUsed,
     monthlyQuotaLimit: Number.isFinite(limit) ? limit : null,
@@ -198,9 +209,24 @@ export function createMongoAuthStore(): AuthStore {
       userId: string,
       installationIds: number[],
     ): Promise<AuthMeResponseDto | null> {
-      const userDoc = await User.findById(userId).lean();
+      let userDoc = await User.findById(userId).lean();
       if (!userDoc) {
         return null;
+      }
+
+      const now = new Date();
+      if (userDoc.quotaResetAt <= now) {
+        const resetDoc = await User.findOneAndUpdate(
+          { _id: userDoc._id, quotaResetAt: { $lte: now } },
+          {
+            $set: {
+              monthlyHealsUsed: 0,
+              quotaResetAt: nextQuotaResetDate(now),
+            },
+          },
+          { new: true },
+        ).lean();
+        userDoc = resetDoc ?? (await User.findById(userId).lean()) ?? userDoc;
       }
 
       const installationDocs = await Installation.find({
@@ -227,22 +253,12 @@ export function createMongoAuthStore(): AuthStore {
       userId: string,
       encryptedGeminiKey: string,
     ): Promise<{ hasCustomKey: true; plan: "byok" }> {
-      const current = await User.findById(userId)
-        .select("plan previousPlan")
-        .lean();
-
-      // Preserve the user's underlying tier ("free" | "pro") so deleting BYOK restores it.
-      const previousPlan =
-        current?.plan === "pro" || current?.plan === "free"
-          ? current.plan
-          : current?.previousPlan;
-
       await User.findByIdAndUpdate(userId, {
+        $unset: { previousPlan: 1 },
         $set: {
           encryptedGeminiKey,
           hasCustomKey: true,
           plan: "byok",
-          ...(previousPlan ? { previousPlan } : {}),
         },
       });
       return { hasCustomKey: true, plan: "byok" };
@@ -250,24 +266,16 @@ export function createMongoAuthStore(): AuthStore {
 
     async removeByokKey(
       userId: string,
-    ): Promise<{ hasCustomKey: false; plan: "free" | "pro" }> {
-      const current = await User.findById(userId)
-        .select("plan previousPlan")
-        .lean();
-      const nextPlan: "free" | "pro" =
-        current?.previousPlan === "pro" || current?.plan === "pro"
-          ? "pro"
-          : "free";
-
+    ): Promise<{ hasCustomKey: false; plan: "free" }> {
       await User.findByIdAndUpdate(userId, {
         $unset: { encryptedGeminiKey: 1, previousPlan: 1 },
         $set: {
           hasCustomKey: false,
-          plan: nextPlan,
+          plan: "free",
         },
       });
 
-      return { hasCustomKey: false, plan: nextPlan };
+      return { hasCustomKey: false, plan: "free" };
     },
   };
 }

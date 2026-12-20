@@ -12,8 +12,9 @@ export const authApi = baseApi.injectEndpoints({
       {
         used: number;
         limit: number | null;
-        plan: "free" | "byok" | "pro";
+        plan: "free" | "byok";
         hasCustomKey: boolean;
+        quotaResetAt: string;
       },
       void
     >({
@@ -23,6 +24,7 @@ export const authApi = baseApi.injectEndpoints({
         limit: response.user.monthlyQuotaLimit,
         plan: response.user.plan,
         hasCustomKey: response.user.hasCustomKey,
+        quotaResetAt: response.user.quotaResetAt,
       }),
       providesTags: ["User"],
     }),
@@ -48,7 +50,7 @@ export const authApi = baseApi.injectEndpoints({
     }),
 
     removeByokKey: builder.mutation<
-      { hasCustomKey: false; plan: "free" | "pro" },
+      { hasCustomKey: false; plan: "free" },
       void
     >({
       query: () => ({

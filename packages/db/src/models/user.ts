@@ -1,13 +1,11 @@
 import mongoose, { Schema, type HydratedDocument, type Model } from "mongoose";
 
-export type UserPlan = "free" | "byok" | "pro";
-export type BaseUserPlan = Exclude<UserPlan, "byok">;
+export type UserPlan = "free" | "byok";
 
-/** Monthly diagnosis run limits per billing tier. */
+/** Monthly diagnosis run limits per tier. */
 export const PLAN_MONTHLY_QUOTAS: Record<UserPlan, number> = {
   free: 20,
   byok: Number.POSITIVE_INFINITY,
-  pro: 500,
 };
 
 export interface IUser {
@@ -19,8 +17,6 @@ export interface IUser {
   encryptedGeminiKey?: string;
   hasCustomKey: boolean;
   plan: UserPlan;
-  /** Stores the user's pre-BYOK tier ("free" | "pro") so removing BYOK restores it accurately. */
-  previousPlan?: BaseUserPlan;
   monthlyHealsUsed: number;
   quotaResetAt: Date;
   createdAt: Date;
@@ -46,13 +42,9 @@ const userSchema = new Schema<IUser>(
     hasCustomKey: { type: Boolean, default: false, required: true },
     plan: {
       type: String,
-      enum: ["free", "byok", "pro"],
+      enum: ["free", "byok"],
       default: "free",
       required: true,
-    },
-    previousPlan: {
-      type: String,
-      enum: ["free", "pro"],
     },
     monthlyHealsUsed: { type: Number, default: 0, required: true, min: 0 },
     quotaResetAt: {

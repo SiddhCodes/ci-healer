@@ -187,8 +187,10 @@ export function DashboardPage() {
           <div className="space-y-4">
             <QuotaCard
               plan={quota?.plan}
+              hasCustomKey={quota?.hasCustomKey}
               quotaUsed={quota?.used ?? 0}
-              quotaLimit={quota?.limit ?? 20}
+              quotaLimit={quota ? quota.limit : 20}
+              quotaResetAt={quota?.quotaResetAt}
               repoCount={allRepos.length}
               totalAnalyzed={
                 statsData?.totalRunsAnalyzed ??
