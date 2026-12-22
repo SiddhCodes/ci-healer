@@ -1,5 +1,4 @@
 import { motion, useReducedMotion } from "framer-motion";
-import { Terminal } from "lucide-react";
 import type { IconType } from "react-icons";
 import {
   SiDocker,
@@ -11,6 +10,7 @@ import {
   SiTypescript,
   SiVitest,
 } from "react-icons/si";
+import { BrandMark } from "../ui/BrandLogo";
 
 interface BrandTile {
   x: number;
@@ -311,7 +311,7 @@ export function CircuitDiagram() {
         >
           <motion.div
             title="CI-Healer Core"
-            className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#6B7BFF] to-[#4F5BF0] text-white shadow-[0_8px_24px_rgba(91,108,255,0.35)] sm:h-14 sm:w-14 md:h-[64px] md:w-[64px]"
+            className="rounded-2xl shadow-[0_8px_24px_rgba(91,108,255,0.35)]"
             animate={
               prefersReducedMotion
                 ? undefined
@@ -325,7 +325,11 @@ export function CircuitDiagram() {
             }
             transition={{ duration: 3.2, repeat: Infinity, ease: "easeInOut" }}
           >
-            <Terminal className="h-5 w-5 sm:h-6 sm:w-6 md:h-7 md:w-7" />
+            <BrandMark
+              size="custom"
+              className="h-12 w-12 rounded-2xl sm:h-14 sm:w-14 md:h-[64px] md:w-[64px]"
+              iconClassName="h-5 w-5 sm:h-6 sm:w-6 md:h-7 md:w-7"
+            />
           </motion.div>
         </motion.div>
       </div>

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { Provider } from "react-redux";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { AppLayout } from "./components/layout/AppLayout";
+import { BrandLogo } from "./components/ui/BrandLogo";
 import "./index.css";
 import { store } from "./store/store";
 
@@ -18,8 +19,9 @@ const SettingsPage = lazy(() =>
 
 function RouteLoadingFallback() {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#ffffff] text-[14px] text-[#666666]">
-      Loading CI-Healer...
+    <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[#ffffff] text-[14px] text-[#666666]">
+      <BrandLogo />
+      <span>Loading CI-Healer...</span>
     </div>
   );
 }

@@ -1,7 +1,8 @@
-import { Menu, Terminal, X } from "lucide-react";
+import { Menu, X } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { API_BASE_URL } from "../../store/baseApi";
+import { BrandLogo } from "../ui/BrandLogo";
 
 const NAV_LINKS = [
   { label: "How it works", href: "#how-it-works" },
@@ -15,13 +16,8 @@ export function LandingNavbar({ isAuthenticated }: { isAuthenticated: boolean })
   return (
     <header className="sticky top-0 z-50 w-full border-b border-[#E8E8E4] bg-[#FAFAF8]/90 backdrop-blur-md">
       <div className="mx-auto flex h-[64px] max-w-[1216px] items-center justify-between px-6">
-        <Link to="/" className="flex items-center gap-2">
-          <span className="flex h-6 w-6 items-center justify-center rounded-md bg-gradient-to-br from-[#6B7BFF] to-[#4F5BF0] text-white">
-            <Terminal className="h-3.5 w-3.5" />
-          </span>
-          <span className="text-[15px] font-semibold tracking-[-0.01em] text-[#111111]">
-            CI-Healer
-          </span>
+        <Link to="/" className="flex items-center">
+          <BrandLogo />
         </Link>
 
         <nav aria-label="Primary" className="hidden items-center gap-7 md:flex">

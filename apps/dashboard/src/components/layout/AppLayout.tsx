@@ -1,4 +1,3 @@
-import { Terminal } from "lucide-react";
 import { useMemo, useState } from "react";
 import {
   Link,
@@ -11,6 +10,7 @@ import { useGetMeQuery, useLogoutMutation } from "../../store/authApi";
 import { API_BASE_URL } from "../../store/baseApi";
 import { useGetInstallationsQuery } from "../../store/installationsApi";
 import { useGetRunsQuery } from "../../store/runsApi";
+import { BrandLogo, BrandMark } from "../ui/BrandLogo";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 
@@ -70,8 +70,9 @@ export function AppLayout() {
 
   if (isMeLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#ffffff] text-[14px] text-[#666666]">
-        Loading workspace...
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[#ffffff] text-[14px] text-[#666666]">
+        <BrandLogo />
+        <span>Loading workspace...</span>
       </div>
     );
   }
@@ -80,9 +81,7 @@ export function AppLayout() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#fafafa] px-6">
         <div className="w-full max-w-md rounded-[8px] border border-[#ebebeb] bg-[#ffffff] p-8 text-center">
-          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-[8px] bg-[#171717] text-white">
-            <Terminal className="h-5 w-5" />
-          </div>
+          <BrandMark size="lg" className="mx-auto" />
           <h1 className="mt-4 text-[20px] font-semibold tracking-[-0.02em] text-[#171717]">
             Sign in to CI-Healer
           </h1>

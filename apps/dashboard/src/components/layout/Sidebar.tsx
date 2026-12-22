@@ -14,6 +14,7 @@ import { Link } from "react-router";
 import { useEventStream } from "../../hooks/useEventStream";
 import { useKeyboardShortcut } from "../../hooks/useKeyboardShortcut";
 import { GITHUB_APP_SLUG } from "../../store/baseApi";
+import { BrandLogo } from "../ui/BrandLogo";
 
 interface SidebarProps {
   user: UserProfileDto;
@@ -80,8 +81,19 @@ export function Sidebar({
 
   return (
     <div className="flex h-full flex-col bg-[#ffffff]">
-      {/* Top Workspace Switcher (h-56px) */}
-      <div className="flex h-[56px] shrink-0 items-center justify-between border-b border-[#ebebeb] px-3">
+      {/* Brand Header (h-55px, aligned with Topbar) */}
+      <div className="flex h-[55px] shrink-0 items-center justify-between border-b border-[#ebebeb] px-4">
+        <Link
+          to="/"
+          onClick={onNavigate}
+          className="inline-flex items-center transition-opacity hover:opacity-80"
+        >
+          <BrandLogo />
+        </Link>
+      </div>
+
+      {/* Workspace Switcher */}
+      <div className="flex h-[50px] shrink-0 items-center justify-between border-b border-[#ebebeb] px-3">
         <Link
           to="/dashboard"
           onClick={onNavigate}

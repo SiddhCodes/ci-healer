@@ -1,6 +1,7 @@
 import { ChevronsUpDown, Menu, Plus, Settings } from "lucide-react";
 import { Link } from "react-router";
 import { GITHUB_APP_SLUG } from "../../store/baseApi";
+import { BrandMark } from "../ui/BrandLogo";
 
 interface TopbarProps {
   installedRepos: string[];
@@ -30,6 +31,14 @@ export function Topbar({
         >
           <Menu className="h-4 w-4" />
         </button>
+
+        <Link
+          to="/"
+          aria-label="CI-Healer home"
+          className="inline-flex items-center lg:hidden"
+        >
+          <BrandMark size="sm" />
+        </Link>
 
         <div className="relative flex items-center">
           <select
